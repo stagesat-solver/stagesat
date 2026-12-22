@@ -23,47 +23,40 @@ cdef inline double _pow_int(double v, int p) noexcept nogil:
 
 
 cdef inline double nth_fp(long long n, double x) noexcept nogil:
-    """
-    Get the nth floating point number from x.
-    """
-    cdef uint64_t bits, sign_bit
-    cdef int64_t m
+    """Get the nth floating point number from x (consistent with ordered_bits, preserving -0.0)."""
+    cdef uint64_t bits, ordered, step
     cdef double result
-    if x < 0:
-        return -nth_fp(-n, -x)
     memcpy(&bits, &x, sizeof(double))
-    m = <int64_t> bits + n
-    if m < 0:
-        sign_bit = 0x8000000000000000ULL
-        m = -m
+    if (bits & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL:
+        return x
+    ordered = ~bits if (bits & 0x8000000000000000ULL) else (bits ^ 0x8000000000000000ULL)
+    if n >= 0:
+        step = <uint64_t> n
+        ordered = 0xfff0000000000000ULL if (ordered >= 0xfff0000000000000ULL or 0xfff0000000000000ULL - ordered <= step) else ordered + step
     else:
-        sign_bit = 0
-    if m >= 0x7ff0000000000000LL:
-        m = 0x7ff0000000000000LL
-    bits = <uint64_t> m | sign_bit
+        step = <uint64_t> (-n)
+        ordered = 0x000fffffffffffffULL if (ordered <= 0x000fffffffffffffULL or ordered - 0x000fffffffffffffULL <= step) else ordered - step
+    bits = (ordered ^ 0x8000000000000000ULL) if (ordered & 0x8000000000000000ULL) else ~ordered
     memcpy(&result, &bits, sizeof(double))
     return result
 
 
 cdef inline float nth_fp32(long n, float x) noexcept nogil:
-    """
-    Get the nth floating point number from x.
-    """
-    cdef uint32_t bits, sign_bit
-    cdef int32_t m
+    """Get the nth float32 from x (consistent with ordered_bits_f32, preserving -0.0f)."""
+    cdef uint32_t bits, ordered
+    cdef int64_t m
     cdef float result
-    if x < 0:
-        return -nth_fp32(-n, -x)
     memcpy(&bits, &x, sizeof(float))
-    m = <int32_t> bits + n
-    if m < 0:
-        sign_bit = 0x80000000U
-        m = -m
-    else:
-        sign_bit = 0
-    if m >= 0x7f800000:
-        m = 0x7f800000
-    bits = <uint32_t> m | sign_bit
+    if (bits & 0x7fffffffU) > 0x7f800000U:
+        return x
+    ordered = ~bits if (bits & 0x80000000U) else (bits ^ 0x80000000U)
+    m = <int64_t> ordered + <int64_t> n
+    if m < 0x007fffffLL:
+        m = 0x007fffffLL
+    elif m > 0xff800000LL:
+        m = 0xff800000LL
+    ordered = <uint32_t> m
+    bits = (ordered ^ 0x80000000U) if (ordered & 0x80000000U) else ~ordered
     memcpy(&result, &bits, sizeof(float))
     return result
 

@@ -95,9 +95,27 @@ class Search:
             return solution.x, 0.0
         return self.best_x, self.best_ulp
 
+    def _polish_exact(self, center):
+        """Polish a rounded linear-projection hit using the exact DEQ ULP objective."""
+        objective = self.problem.exact_neighborhood(center)
+        options = None
+        if self.args.method == 'powell':
+            options = {'maxfev': 200 * min(500, max(50, self.problem.dim))}
+        result = op.minimize(
+            objective, np.zeros(self.problem.dim), method=self.method, options=options,
+        )
+        return objective.point(result.x), result.fun
+
     def _record(self, x, ulp, stage=None, square_loss=None):
         if ulp == 0:
-            raise _ZeroFound(x)
+            if self.problem.verify(x) == 0.0:
+                raise _ZeroFound(x)
+            if self.problem.has_linear_proj:
+                x, ulp = self._polish_exact(x)
+                if ulp == 0 and self.problem.verify(x) == 0.0:
+                    raise _ZeroFound(x)
+            if ulp == 0:
+                ulp = max(self.problem.exact_ulp(x), 1.0)
         if ulp < self.best_ulp:
             self.best_x, self.best_ulp = x, ulp
             if stage and self.args.showResult:

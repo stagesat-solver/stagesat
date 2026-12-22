@@ -35,6 +35,28 @@ def create_typed_input(X, symbolTable):
             typed_X.append(np.float64(X[idx]))
     return typed_X
 
+def _smt_quote(name):
+    if name and all(c.isalnum() or c in "_~!@$%^&*+=<>.?/-" for c in name) and not name[0].isdigit():
+        return name
+    return f"|{name}|"
+
+def _fp_to_smt2(val, var_type):
+    if var_type == Sort.Float32:
+        bits = struct.unpack(">I", struct.pack(">f", np.float32(val)))[0]
+        return f"(fp #b{(bits >> 31) & 1} #b{(bits >> 23) & 0xff:08b} #b{bits & 0x7fffff:023b})"
+    bits = struct.unpack(">Q", struct.pack(">d", float(val)))[0]
+    return f"(fp #b{(bits >> 63) & 1} #b{(bits >> 52) & 0x7ff:011b} #b{bits & 0xfffffffffffff:052b})"
+
+def print_smt2_model(X_star, symbolTable, orig_vars):
+    vals = dict(zip(symbolTable.keys(), X_star))
+    entries = orig_vars if orig_vars else [(k, k, t) for k, t in symbolTable.items()]
+    print("(model")
+    for orig_name, renamed, var_type in entries:
+        sort_str = "(_ FloatingPoint 8 24)" if var_type == Sort.Float32 else "(_ FloatingPoint 11 53)"
+        val = vals.get(renamed, 0.0)
+        print(f"  (define-fun {_smt_quote(orig_name)} () {sort_str} {_fp_to_smt2(val, var_type)})")
+    print(")")
+
 def get_parser():
     parser = argparse.ArgumentParser(prog='stagesat')
     parser.add_argument('-v', '--version', action='version', version='%(prog) version 2.0.0')
@@ -123,8 +145,18 @@ def main():
                 sys.stderr.write("[stagesat] The Z3 front-end fails when verifying the model.\n")
     with open("build/foo.symbolTable", "rb") as f:
         symbolTable = pickle.load(f)
+    orig_vars = []
+    if os.path.exists("build/foo.origVars"):
+        with open("build/foo.origVars", "rb") as f:
+            orig_vars = pickle.load(f)
     if len(symbolTable) == 0:
-        print("sat")
+        sys.path.insert(0, os.path.join(os.getcwd(), "build/R_verify"))
+        import foo_verify
+        importlib.reload(foo_verify)
+        is_sat = (foo_verify.R() == 0.0)
+        print("sat" if is_sat else "unsat")
+        if is_sat and args.showModel:
+            print_smt2_model([], symbolTable, orig_vars)
         if args.cpuTime:
             print(0)
         if args.time:
@@ -158,6 +190,8 @@ def main():
     has_float32 = any(t == Sort.Float32 for t in symbolTable.values())
     if has_float32:
         X_star = np.array(create_typed_input(X_star, symbolTable))
+    if R_star == 0 and args.showModel:
+        print_smt2_model(X_star, symbolTable, orig_vars)
     if args.showResult:
         print(f"X_star (final) {X_star}")
         print(f"R_star (final) {R_star}")

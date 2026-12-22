@@ -5,11 +5,13 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
 import z3
+import re
 import argparse
 import sys
 import warnings
 import pickle
 import src.utils.verification as verification
+import src.utils.z3_util as z3_util
 from src.utils.sort import Sort
 from src.parse import ExpressionGenerator, CodeTemplate, LinearULPTransform, LinearSquareTransform, VerifyGenerator
 
@@ -32,7 +34,8 @@ class CodeGenerator:
         main_expr = self.expr_generator.generate(expr_z3)
         symbolTable = self.expr_generator.symbolTable
         if len(self.expr_generator.symbolTable) == 0:
-            return self.expr_generator.symbolTable, self.template.get_empty_template()
+            const_val = 1.0 if z3_util.is_false(expr_z3) else 0.0
+            return self.expr_generator.symbolTable, self.template.get_empty_template(const_val)
         # Separate linear equality constraints from other constraints
         linear_eq_constraints = []
         other_constraint_vars = []
@@ -47,6 +50,8 @@ class CodeGenerator:
         for constraint_id, var_name in self.expr_generator.other_constraints:
             other_constraint_vars.append(var_name)
         square_code = self.square_transform.square_projection_objective(linear_eq_constraints)
+        for _, _, _, skipped_var in self.square_transform.skipped_constraints:
+            other_constraint_vars.append(skipped_var)
         objective_computation = ""
         # Only use projection if we successfully generated the matrix code (non-singular)
         if linear_eq_constraints and square_code:
@@ -124,11 +129,13 @@ class CodeGenerator:
         """Generate C code from Z3 expression."""
         # Reset state
         self.expr_generator.reset()
+        self.ulp_transform = LinearULPTransform()
         # Generate code
         main_expr = self.expr_generator.generate(expr_z3)
         symbolTable = self.expr_generator.symbolTable
         if len(self.expr_generator.symbolTable) == 0:
-            return self.expr_generator.symbolTable, self.template.get_empty_template()
+            const_val = 1.0 if z3_util.is_false(expr_z3) else 0.0
+            return self.expr_generator.symbolTable, self.template.get_empty_template(const_val)
         linear_eq_constraints = []
         other_constraint_vars = []
         d_code, f_code = self.ulp_transform.build_objective(self.expr_generator.linear_eq_constraints)
@@ -192,7 +199,8 @@ class CodeGenerator:
         if rm_preamble:
             x_body = rm_preamble + '\n  ' + x_body
         x_dim = len(symbolTable)
-        x_expr = "final_objective" if linear_eq_constraints else verification.var_name(expr_z3)
+        exact_expr = verification.var_name(expr_z3)
+        x_expr = "final_objective" if linear_eq_constraints else exact_expr
         anchors = self.ulp_transform.anchors
         fixed = [(i, anchors[v]) for i, v in enumerate(symbolTable) if v in anchors]
         code = self.template.get_template_ulp() % {
@@ -210,6 +218,8 @@ class CodeGenerator:
             "return_expr": return_expr,
             "x_dim": x_dim,
             "x_expr": x_expr,
+            "exact_expr": exact_expr,
+            "has_linear_proj": 1 if linear_eq_constraints else 0,
             "rm_restore": rm_restore
         }
         return symbolTable, code
@@ -261,14 +271,30 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.suppressWarning:
         warnings.filterwarnings("ignore")
+    smt_text = args.smt2_file.read()
     try:
-        expr_z3_lis = z3.parse_smt2_string(args.smt2_file.read())
-        expr_z3 = z3.And(expr_z3_lis)
-        expr_z3 = z3.simplify(expr_z3, arith_lhs=False, hoist_cmul=False)
+        expr_z3_lis = z3.parse_smt2_string(smt_text)
+        raw_expr_z3 = z3.And(expr_z3_lis)
+        expr_z3 = z3.simplify(raw_expr_z3, arith_lhs=False, hoist_cmul=False)
     except z3.Z3Exception as e:
         print(e)
         sys.stderr.write("[stagesat] The Z3 front-end crashes.\n")
         sys.exit(1)
+    orig_map = {}
+    for m in re.finditer(
+        r'\(declare-(?:const\s+(\|[^|]+\||[^\s()]+)|fun\s+(\|[^|]+\||[^\s()]+)\s*\(\s*\))\s+'
+        r'(?:Float(32|64)|\(\s*_\s+FloatingPoint\s+(\d+)\s+(\d+)\s*\))\s*\)',
+        smt_text,
+    ):
+        raw_name = (m.group(1) or m.group(2)).strip('|')
+        is_f32 = (m.group(3) == '32') or (m.group(4) == '8' and m.group(5) == '24')
+        orig_map[raw_name] = Sort.Float32 if is_f32 else Sort.Float64
+    _all_orig = set()
+    verification._collect_vars(_all_orig, raw_expr_z3)
+    for v in _all_orig:
+        if z3.is_fp(v):
+            orig_map.setdefault(v.decl().name(), verification._getSort(v))
+    orig_vars = [(name, verification.rename_var(name), sort) for name, sort in sorted(orig_map.items())]
     generator = CodeGenerator()
     if args.square:
         symbolTable, foo_dot_c = generator.generate_square(expr_z3)
@@ -282,4 +308,5 @@ if __name__ == "__main__":
     args.smt2_file.close()
     os.makedirs("build", exist_ok=True)
     pickle.dump(symbolTable, open("build/foo.symbolTable", "wb"))
+    pickle.dump(orig_vars, open("build/foo.origVars", "wb"))
     print(foo_dot_c)

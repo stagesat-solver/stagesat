@@ -1,3 +1,4 @@
+import math
 from collections import defaultdict
 from fractions import Fraction
 from decimal import Decimal
@@ -47,8 +48,11 @@ class LinearULPTransform(LinearTransform):
             return None
         self.has_float = False
         self.has_double = False
-        lhs_c, lhs_k = self._parse_z3_linear_expr(lhs)
-        rhs_c, rhs_k = self._parse_z3_linear_expr(rhs)
+        try:
+            lhs_c, lhs_k = self._parse_z3_linear_expr(lhs)
+            rhs_c, rhs_k = self._parse_z3_linear_expr(rhs)
+        except (ValueError, NotImplementedError):
+            return None
         if self.has_float and self.has_double:
             return None
         # LHS - RHS:  sum_v (lc[v]-rc[v]) * v + (lk - rk) = 0
@@ -61,7 +65,7 @@ class LinearULPTransform(LinearTransform):
             return None
         if len(vars_list) == 0:
             if k != 0:
-                raise ValueError(f"UNSAT constant equality")
+                return None
             # dummy no-op: 0 = 0
             if self.has_float:
                 return (None, F(1), F(0), None, F(1), F(0)), "f32"
@@ -108,61 +112,51 @@ class LinearULPTransform(LinearTransform):
                         vars_f32_list.append(v)
                 parsed_f32.append((x, a, b, y, c2, d))
         # generate coded
-        # handle double first
-        if vars_list:
-            dsu = DSU(vars_list)
-            # feed constraints
-            for (x, a, b, y, c, d) in parsed_f64:
+        def _build_group(vlist, parsed, ulp_fn_name):
+            if not vlist:
+                return []
+            dsu = DSU(vlist)
+            for (x, a, b, y, c, d) in parsed:
                 dsu.union_constraint(x, a, b, y, c, d)
-            # group by root
             comps = defaultdict(list)
-            for v in vars_list:
+            for v in vlist:
                 r, A, B = dsu.find(v)
                 comps[r].append((v, A, B))
+            out = []
             for r, items in comps.items():
                 rep = min(v for (v, _, _) in items)
                 if dsu.has_anchor[r]:
                     c = dsu.anchor[r]
                     for (v, A_v, B_v) in items:
                         target = A_v * c + B_v
-                        self.anchors[v] = float(target)
-                        parts.append(f"ulp({v}, {fmt(target)})")
+                        ftarget = float(target)
+                        if not math.isfinite(ftarget):
+                            raise ValueError("Non-finite anchor target")
+                        self.anchors[v] = ftarget
+                        out.append(f"{ulp_fn_name}({v}, {fmt(target)})")
                 else:
-                    # express each v as α*rep + β
                     A_rep = next(A for (vv, A, _) in items if vv == rep)
                     B_rep = next(B for (vv, _, B) in items if vv == rep)
                     for (v, A_v, B_v) in items:
-                        if v == rep: continue
+                        if v == rep:
+                            continue
                         A_vr = A_v / A_rep
                         B_vr = B_v - (A_v * B_rep) / A_rep
+                        if not (math.isfinite(float(A_vr)) and math.isfinite(float(B_vr))):
+                            raise ValueError("Non-finite affine coefficient")
                         rhs = simplify_affine_var(A_vr, B_vr, rep)
-                        parts.append(f"ulp({v}, {rhs})")
-        if vars_f32_list:
-            dsu_f32 = DSU(vars_f32_list)
-            for (x, a, b, y, c, d) in parsed_f32:
-                dsu_f32.union_constraint(x, a, b, y, c, d)
-            comps = defaultdict(list)
-            for v in vars_f32_list:
-                r, A, B = dsu_f32.find(v)
-                comps[r].append((v, A, B))
-            for r, items in comps.items():
-                rep = min(v for (v, _, _) in items)
-                if dsu_f32.has_anchor[r]:
-                    c = dsu_f32.anchor[r]
-                    for (v, A_v, B_v) in items:
-                        target = A_v * c + B_v
-                        self.anchors[v] = float(target)
-                        parts_f32.append(f"ulp_f32({v}, {fmt(target)})")
-                else:
-                    # express each v as α*rep + β
-                    A_rep = next(A for (vv, A, _) in items if vv == rep)
-                    B_rep = next(B for (vv, _, B) in items if vv == rep)
-                    for (v, A_v, B_v) in items:
-                        if v == rep: continue
-                        A_vr = A_v / A_rep
-                        B_vr = B_v - (A_v * B_rep) / A_rep
-                        rhs = simplify_affine_var(A_vr, B_vr, rep)
-                        parts_f32.append(f"ulp_f32({v}, {rhs})")
+                        out.append(f"{ulp_fn_name}({v}, {rhs})")
+            return out
+
+        try:
+            parts = _build_group(vars_list, parsed_f64, "ulp")
+            parts_f32 = _build_group(vars_f32_list, parsed_f32, "ulp_f32")
+        except (ValueError, ZeroDivisionError, OverflowError):
+            self.anchors = {}
+            self.var = set()
+            self.var_32 = set()
+            self.mix_constraints = list(constraints)
+            parts, parts_f32 = [], []
 
         d_code = " + ".join(parts) if parts else ""
         c_code = " + ".join(parts_f32) if parts_f32 else ""

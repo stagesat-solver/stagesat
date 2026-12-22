@@ -3,6 +3,18 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <math.h>
+
+static inline int smt_eq(double x, double y) {
+    if (isnan(x) && isnan(y)) return 1;
+    if (x == 0.0 && y == 0.0) return signbit(x) == signbit(y);
+    return x == y;
+}
+static inline int smt_eq_f32(float x, float y) {
+    if (isnan(x) && isnan(y)) return 1;
+    if (x == 0.0f && y == 0.0f) return signbit(x) == signbit(y);
+    return x == y;
+}
 
 double DLE(double x,double y);
 double DLT(double x,double y);
@@ -73,6 +85,19 @@ double DNE(double x,double y) {
 double DNE_f32(float x,float y) {
     return  1.0-(x!=y);
 }
+
+double DSMT_EQ(double x, double y) { return 1.0 - smt_eq(x, y); }
+double DSMT_EQ_f32(float x, float y) { return 1.0 - smt_eq_f32(x, y); }
+double DSMT_NE(double x, double y) { return smt_eq(x, y) ? 1.0 : 0.0; }
+double DSMT_NE_f32(float x, float y) { return smt_eq_f32(x, y) ? 1.0 : 0.0; }
+double DNLE(double x, double y) { return (x <= y) ? 1.0 : 0.0; }
+double DNLE_f32(float x, float y) { return (x <= y) ? 1.0 : 0.0; }
+double DNLT(double x, double y) { return (x < y) ? 1.0 : 0.0; }
+double DNLT_f32(float x, float y) { return (x < y) ? 1.0 : 0.0; }
+double DNGE(double x, double y) { return (x >= y) ? 1.0 : 0.0; }
+double DNGE_f32(float x, float y) { return (x >= y) ? 1.0 : 0.0; }
+double DNGT(double x, double y) { return (x > y) ? 1.0 : 0.0; }
+double DNGT_f32(float x, float y) { return (x > y) ? 1.0 : 0.0; }
 
 double  BAND(double x,double y){
   if (x==0 && y ==0) return 0;

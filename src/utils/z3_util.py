@@ -48,8 +48,14 @@ def is_le(a):
 def is_ge(a):
     return a.decl().kind() == z3.Z3_OP_GE or a.decl().kind() == z3.Z3_OP_FPA_GE
 
+def is_smt_eq(a):
+    return a.decl().kind() == z3.Z3_OP_EQ
+
+def is_fp_eq(a):
+    return a.decl().kind() == z3.Z3_OP_FPA_EQ
+
 def is_eq(a):
-    return a.decl().kind() == z3.Z3_OP_EQ or a.decl().kind() == z3.Z3_OP_FPA_EQ
+    return is_smt_eq(a) or is_fp_eq(a)
 
 def is_distinct(a):
     return a.decl().kind()==z3.Z3_OP_DISTINCT # no FPA_DISTINCT
@@ -71,3 +77,10 @@ def is_variable(a):
 
 def is_value(a):
     return z3.is_const(a) and a.decl().kind() != z3.Z3_OP_UNINTERPRETED
+
+def is_finite_linear_const(a):
+    if not is_value(a):
+        return False
+    if isinstance(a, z3.FPNumRef):
+        return not (a.isNaN() or a.isInf() or (a.isZero() and bool(a.sign())))
+    return True

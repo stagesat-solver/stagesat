@@ -28,10 +28,9 @@ class CodeTemplate:
     static double R_c(const double* __stagesat_x) {
       %(array_loads)s
       %(x_body)s
+      %(rm_restore)s
 
       %(objective_computation)s
-
-      %(rm_restore)s
       return %(x_expr)s;
     }
 
@@ -191,14 +190,24 @@ class CodeTemplate:
       return res;
     }
 
-    static double R_c(const double* __stagesat_x) {
+    static double R_c_impl(const double* __stagesat_x, int __stagesat_exact) {
       %(array_loads)s
       %(x_body)s
+      %(rm_restore)s
+      if (__stagesat_exact) {
+        return %(exact_expr)s;
+      }
 
       %(objective_computation)s
-
-      %(rm_restore)s
       return %(x_expr)s;
+    }
+
+    static double R_c(const double* __stagesat_x) {
+      return R_c_impl(__stagesat_x, 0);
+    }
+
+    static double R_exact_c(const double* __stagesat_x) {
+      return R_c_impl(__stagesat_x, 1);
     }
 
     static PyObject* R(PyObject* self, PyObject *args){
@@ -283,36 +292,39 @@ class CodeTemplate:
         return NULL;
 
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
+      PyModule_AddIntConstant(module, "has_linear_proj", %(has_linear_proj)s);
       PyModule_AddObject(module, "anchors", Py_BuildValue("{%(anchor_format)s}"%(anchor_args)s));
       PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
+      PyModule_AddObject(module, "R_exact_c_capsule", PyCapsule_New((void*)R_exact_c, "R_c", NULL));
       return module;
     }
     """
 
     @staticmethod
-    def get_empty_template():
+    def get_empty_template(const_val=0.0):
+        val = f"{float(const_val):.1f}"
         template = """#include <Python.h>
     #include "stagesat.h"
     #include <math.h>
     #include <fenv.h>
 
     static double R_c(const double* __stagesat_x) {
-      return 0.0;
+      return %(const_val)s;
     }
 
     static void eval_res_relax(const double* __stagesat_x, double* __stagesat_out) {
     }
 
     static PyObject* R(PyObject* self, PyObject *args){
-      return PyFloat_FromDouble(0.0);
+      return PyFloat_FromDouble(%(const_val)s);
     }
 
     static PyObject* R_buf(PyObject* self, PyObject* arg) {
-      return PyFloat_FromDouble(0.0);
+      return PyFloat_FromDouble(%(const_val)s);
     }
 
     static PyObject* R_pow_buf(PyObject* self, PyObject* args) {
-      return PyFloat_FromDouble(0.0);
+      return PyFloat_FromDouble(%(const_val)s);
     }
 
     static PyMethodDef methods[] = {
@@ -347,9 +359,12 @@ class CodeTemplate:
 
       PyModule_AddIntConstant(module, "dim", 0);
       PyModule_AddIntConstant(module, "n_res", 0);
+      PyModule_AddIntConstant(module, "has_linear_proj", 0);
+      PyModule_AddObject(module, "anchors", Py_BuildValue("{}"));
       PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
+      PyModule_AddObject(module, "R_exact_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
       PyModule_AddObject(module, "R_vec_c_capsule", PyCapsule_New((void*)eval_res_relax, "R_vec_c", NULL));
       return module;
     }
-    """
+    """ % {"const_val": val}
         return template

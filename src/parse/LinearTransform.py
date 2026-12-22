@@ -14,7 +14,7 @@ import src.utils.verification as verification
 class LinearTransform:
     def __init__(self):
         self.has_float = False
-        self.had_double = False
+        self.has_double = False
 
     @staticmethod
     def _mat_transpose(A):

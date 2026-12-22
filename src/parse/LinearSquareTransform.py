@@ -10,13 +10,19 @@ class LinearSquareTransform(LinearTransform):
         self.var = set()
         self.lhs_ck = []
         self.rhs_ck = []
+        self.skipped_constraints = []
 
     def get_var(self):
         return sorted(self.var)
 
     def handle_constraint(self, lhs: FPRef, rhs: FPRef):
-        lhs_c, lhs_k = self._parse_z3_linear_expr(lhs)
-        rhs_c, rhs_k = self._parse_z3_linear_expr(rhs)
+        if self._contains_negative_zero(lhs) or self._contains_negative_zero(rhs):
+            return False
+        try:
+            lhs_c, lhs_k = self._parse_z3_linear_expr(lhs)
+            rhs_c, rhs_k = self._parse_z3_linear_expr(rhs)
+        except (ValueError, NotImplementedError):
+            return False
         # get variables from lhs_c and rhs_c
         for k in lhs_c.keys():
             self.var.add(k)
@@ -27,9 +33,11 @@ class LinearSquareTransform(LinearTransform):
         return True
 
     def build_A_b(self, constraints: List[FPRef]):
+        self.skipped_constraints = []
         for constraint in constraints:
             _, lhs_expr, rhs_expr, _ = constraint
-            self.handle_constraint(lhs_expr, rhs_expr)
+            if not self.handle_constraint(lhs_expr, rhs_expr):
+                self.skipped_constraints.append(constraint)
         A, b = [], []
         for i in range(len(self.lhs_ck)):
             lhs_c, lhs_k = self.lhs_ck[i]

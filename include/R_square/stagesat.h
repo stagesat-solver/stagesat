@@ -54,12 +54,31 @@ double DGT_f32(float x, float y) {
   return DLT_f32(y, x);
 }
 
+static inline int smt_eq(double x, double y) {
+  if (isnan(x) && isnan(y)) return 1;
+  if (x == 0.0 && y == 0.0) return signbit(x) == signbit(y);
+  return x == y;
+}
+static inline int smt_eq_f32(float x, float y) {
+  if (isnan(x) && isnan(y)) return 1;
+  if (x == 0.0f && y == 0.0f) return signbit(x) == signbit(y);
+  return x == y;
+}
+
 double DEQ_f32(float x, float y) {
-  return ulp_f32(x, y);
+  return (x == y) ? 0.0 : ulp_f32(x, y);
 }
 
 double DNE_f32(float x, float y) {
   return (x == y) ? 1.0 : 0.0;
+}
+
+double DSMT_EQ_f32(float x, float y) {
+  return smt_eq_f32(x, y) ? 0.0 : ulp_f32(x, y);
+}
+
+double DSMT_NE_f32(float x, float y) {
+  return smt_eq_f32(x, y) ? 1.0 : 0.0;
 }
 
 double DLE(double x,double y){
@@ -77,10 +96,16 @@ double  DGT(double x,double y)  {
   return DLT(y, x);
 }
 double DEQ(double x, double y){
-  return ulp(x, y);
+  return (x == y) ? 0.0 : ulp(x, y);
 }
-double  DNE(double x,double y) {
+double DNE(double x, double y) {
   return (x == y) ? 1.0 : 0.0;
+}
+double DSMT_EQ(double x, double y) {
+  return smt_eq(x, y) ? 0.0 : ulp(x, y);
+}
+double DSMT_NE(double x, double y) {
+  return smt_eq(x, y) ? 1.0 : 0.0;
 }
 
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))

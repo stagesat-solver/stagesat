@@ -27,6 +27,8 @@ sys.path.insert(0, os.path.join(os.getcwd(), "build/R_ulp"))
 import foo_ulp
 sys.path.insert(0, os.path.join(os.getcwd(), "build/R_square"))
 import foo_square
+sys.path.insert(0, os.path.join(os.getcwd(), "build/R_verify"))
+import foo_verify
 
 
 # Public helpers use the original zero-based scaling index.
@@ -63,17 +65,22 @@ cdef class _Problem:
     """Bind the generated functions and precision mask."""
     cdef readonly int dim
     cdef readonly dict anchors
-    cdef readonly bint can_refine
+    cdef readonly bint can_refine, has_linear_proj
     cdef int n_res
-    cdef R_c_fn square_fn, ulp_fn
+    cdef R_c_fn square_fn, ulp_fn, exact_ulp_fn, verify_fn
     cdef R_vec_c_fn residual_fn
     cdef cnp.ndarray f32, f64
 
     def __init__(self):
         self.dim = foo_square.dim
         self.anchors = getattr(foo_ulp, "anchors", {})
+        self.has_linear_proj = bool(getattr(foo_ulp, "has_linear_proj", 0))
         self.square_fn = <R_c_fn>PyCapsule_GetPointer(foo_square.R_c_capsule, "R_c")
         self.ulp_fn = <R_c_fn>PyCapsule_GetPointer(foo_ulp.R_c_capsule, "R_c")
+        exact_cap = getattr(foo_ulp, "R_exact_c_capsule", None)
+        self.exact_ulp_fn = (<R_c_fn>PyCapsule_GetPointer(exact_cap, "R_c")
+                             if exact_cap is not None else self.ulp_fn)
+        self.verify_fn = <R_c_fn>PyCapsule_GetPointer(foo_verify.R_c_capsule, "R_c")
         self.n_res = getattr(foo_square, "n_res", 0)
         residuals = getattr(foo_square, "R_vec_c_capsule", None)
         self.can_refine = residuals is not None and self.n_res > 0 and self.dim >= 2
@@ -93,21 +100,40 @@ cdef class _Problem:
             score = self.ulp_fn(<const double*>point.data)
         return score
 
+    def exact_ulp(self, x):
+        cdef cnp.ndarray point = _as_vector(x, self.dim)
+        cdef double score
+        with nogil:
+            score = self.exact_ulp_fn(<const double*>point.data)
+        return score
+
+    def verify(self, x):
+        cdef cnp.ndarray point = _as_vector(x, self.dim)
+        cdef double score
+        with nogil:
+            score = self.verify_fn(<const double*>point.data)
+        return score
+
     def square_objective(self, int power):
         cdef _ScaledObj objective = _ScaledObj(power)
-        objective.configure(self.dim, self.square_fn, self.ulp_fn)
+        objective.configure(self.dim, self.square_fn, self.verify_fn)
         return objective
 
     def neighborhood(self, center):
         cdef _UlpNearObj objective = _UlpNearObj(_as_vector(center, self.dim), self.f32, self.f64)
-        objective.configure(self.dim, self.ulp_fn, NULL)
+        objective.configure(self.dim, self.ulp_fn, self.verify_fn)
+        return objective
+
+    def exact_neighborhood(self, center):
+        cdef _UlpNearObj objective = _UlpNearObj(_as_vector(center, self.dim), self.f32, self.f64)
+        objective.configure(self.dim, self.exact_ulp_fn, self.verify_fn)
         return objective
 
     def gauss_newton(self, x):
         if not self.can_refine:
             raise ValueError("Gauss–Newton requires a residual vector and at least two variables")
         return _log_space_gauss_newton(
-            _as_vector(x, self.dim), self.residual_fn, self.ulp_fn,
+            _as_vector(x, self.dim), self.residual_fn, self.verify_fn,
             self.n_res,
         )
 

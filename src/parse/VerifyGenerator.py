@@ -5,12 +5,22 @@ import warnings
 import src.utils.z3_util as z3_util
 import src.utils.verification as verification
 from src.utils.sort import Sort
+from src.parse.CodeTemplate import CodeTemplate
 
 DEBUG=False
 
 class VerifyGenerator():
     def __init__(self):
-        self.rounding_modes_used = set()
+        self._current_rm = "FE_TONEAREST"
+
+    def _emit_rm(self, rm_arg, result):
+        c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
+        if c_rm is None:
+            warnings.warn(f"WARNING!!! Rounding mode unrecognised, using FE_TONEAREST: {rm_arg}")
+            c_rm = "FE_TONEAREST"
+        if c_rm != self._current_rm:
+            result.append(f"fesetround({c_rm});")
+            self._current_rm = c_rm
 
     def _get_template(self):
         template = """#include <Python.h>
@@ -108,12 +118,7 @@ class VerifyGenerator():
         """Get the appropriate comparison function based on operand types"""
         if lhs_type == Sort.Float32 and rhs_type == Sort.Float32:
             return f"{base_func}_f32"
-        elif lhs_type == Sort.Float32 and rhs_type == Sort.Float64:
-            return f"{base_func}_mixed_fd"
-        elif lhs_type == Sort.Float64 and rhs_type == Sort.Float32:
-            return f"{base_func}_mixed_df"
-        else:
-            return base_func  # Both float64 or default
+        return base_func
 
     def _gen(self, expr_z3, symbolTable, cache, result):
         ###Leaf: var
@@ -201,119 +206,54 @@ class VerifyGenerator():
         expr_type = 'double'
         if expr_z3.sort() == z3.FPSort(8, 24): expr_type = 'float'
         ###
-        if sort_z3 == z3.Z3_OP_FPA_LE:
-            if DEBUG:
-                print("-- Branch _is_le")
+        if sort_z3 in (z3.Z3_OP_FPA_LE, z3.Z3_OP_FPA_LT, z3.Z3_OP_FPA_GE, z3.Z3_OP_FPA_GT):
+            op_map = {
+                z3.Z3_OP_FPA_LE: "DLE",
+                z3.Z3_OP_FPA_LT: "DLT",
+                z3.Z3_OP_FPA_GE: "DGE",
+                z3.Z3_OP_FPA_GT: "DGT",
+            }
             lhs = self._gen(expr_z3.arg(0), symbolTable, cache, result)
             rhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
             lhs_type = self._get_operand_type(expr_z3.arg(0), symbolTable, cache)
             rhs_type = self._get_operand_type(expr_z3.arg(1), symbolTable, cache)
-            func_name = self._get_comparison_function("DLE", lhs_type, rhs_type)
-            toAppend = "double %s = %s(%s,%s);" % (
-                verification.var_name(expr_z3), func_name, lhs, rhs)
-            result.append(toAppend)
+            func_name = self._get_comparison_function(op_map[sort_z3], lhs_type, rhs_type)
+            result.append(f"double {verification.var_name(expr_z3)} = {func_name}({lhs},{rhs});")
             return verification.var_name(expr_z3)
 
-        #########!!!!!!!!!!!! need to do something
         if sort_z3 == z3.Z3_OP_FPA_TO_FP:
-            if DEBUG:
-                print("-- Branch _is_fpFP")
             assert expr_z3.num_args() == 2
-            rm_arg = expr_z3.arg(0)
-            c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-            if c_rm is None:
-                warnings.warn(f"WARNING!!! fpFP rounding mode unrecognised, using FE_TONEAREST: {rm_arg}")
-                c_rm = "FE_TONEAREST"
-            self.rounding_modes_used.add(c_rm)
             x = self._gen(expr_z3.arg(1), symbolTable, cache, result)
+            self._emit_rm(expr_z3.arg(0), result)
             if expr_z3.sort() == z3.FPSort(8, 24):
-                toAppend = "float %s = (float)(%s);" % (verification.var_name(expr_z3), x)
+                result.append(f"float {verification.var_name(expr_z3)} = (float)({x});")
             else:
-                toAppend = "double %s = (double)(%s);" % (verification.var_name(expr_z3), x)
-            result.append(toAppend)
-            return verification.var_name(expr_z3)
-
-        if sort_z3 == z3.Z3_OP_FPA_LT:
-            if DEBUG:
-                print("-- Branch _is_lt")
-            lhs = self._gen(expr_z3.arg(0), symbolTable, cache, result)
-            rhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
-            lhs_type = self._get_operand_type(expr_z3.arg(0), symbolTable, cache)
-            rhs_type = self._get_operand_type(expr_z3.arg(1), symbolTable, cache)
-            func_name = self._get_comparison_function("DLT", lhs_type, rhs_type)
-            toAppend = "double %s = %s(%s,%s);" % (
-                verification.var_name(expr_z3), func_name, lhs, rhs)
-            result.append(toAppend)
+                result.append(f"double {verification.var_name(expr_z3)} = (double)({x});")
             return verification.var_name(expr_z3)
 
         if z3_util.is_eq(expr_z3):
-            if DEBUG:
-                print("-- Branch _is_eq")
             lhs = self._gen(expr_z3.arg(0), symbolTable, cache, result)
             rhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
             lhs_type = self._get_operand_type(expr_z3.arg(0), symbolTable, cache)
             rhs_type = self._get_operand_type(expr_z3.arg(1), symbolTable, cache)
-            func_name = self._get_comparison_function("DEQ", lhs_type, rhs_type)
-            toAppend = "double %s = %s(%s,%s);" % (
-                verification.var_name(expr_z3), func_name, lhs, rhs)
-            result.append(toAppend)
+            base_eq = "DSMT_EQ" if z3_util.is_smt_eq(expr_z3) else "DEQ"
+            func_name = self._get_comparison_function(base_eq, lhs_type, rhs_type)
+            result.append(f"double {verification.var_name(expr_z3)} = {func_name}({lhs},{rhs});")
             return verification.var_name(expr_z3)
 
-        if z3_util.is_fpMul(expr_z3):
-            if DEBUG:
-                print("-- Branch _is_fpMul")
+        if (sort_z3 == z3.Z3_OP_FPA_SUB or z3_util.is_fpMul(expr_z3)
+                or z3_util.is_fpDiv(expr_z3) or z3_util.is_fpAdd(expr_z3)):
             assert expr_z3.num_args() == 3
-            rm_arg = expr_z3.arg(0)
-            c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-            if c_rm is None:
-                warnings.warn(f"WARNING!!! Rounding mode unrecognised, using FE_TONEAREST. arg(0) = {rm_arg}")
-                c_rm = "FE_TONEAREST"
-            self.rounding_modes_used.add(c_rm)
             lhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
             rhs = self._gen(expr_z3.arg(2), symbolTable, cache, result)
+            self._emit_rm(expr_z3.arg(0), result)
+            op = ('*' if z3_util.is_fpMul(expr_z3) else
+                  '/' if z3_util.is_fpDiv(expr_z3) else
+                  '+' if z3_util.is_fpAdd(expr_z3) else '-')
             if expr_type == 'float':
-                toAppend = "float %s = (float)(%s) * (float)(%s);" % (verification.var_name(expr_z3), lhs, rhs)
+                result.append(f"float {verification.var_name(expr_z3)} = (float)({lhs}) {op} (float)({rhs});")
             else:
-                toAppend = "double %s = %s * %s;" % (verification.var_name(expr_z3), lhs, rhs)
-            result.append(toAppend)
-            return verification.var_name(expr_z3)
-
-        if z3_util.is_fpDiv(expr_z3):
-            if DEBUG:
-                print("-- Branch _is_fpDiv")
-            assert expr_z3.num_args() == 3
-            rm_arg = expr_z3.arg(0)
-            c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-            if c_rm is None:
-                warnings.warn(f"WARNING!!! Rounding mode unrecognised, using FE_TONEAREST. arg(0) = {rm_arg}")
-                c_rm = "FE_TONEAREST"
-            self.rounding_modes_used.add(c_rm)
-            lhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
-            rhs = self._gen(expr_z3.arg(2), symbolTable, cache, result)
-            if expr_type == 'float':
-                toAppend = "float %s = (float)(%s) / (float)(%s);" % (verification.var_name(expr_z3), lhs, rhs)
-            else:
-                toAppend = "double %s = %s / %s;" % (verification.var_name(expr_z3), lhs, rhs)
-            result.append(toAppend)
-            return verification.var_name(expr_z3)
-
-        if z3_util.is_fpAdd(expr_z3):
-            if DEBUG:
-                print("-- Branch _is_fpAdd")
-            assert expr_z3.num_args() == 3
-            rm_arg = expr_z3.arg(0)
-            c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-            if c_rm is None:
-                warnings.warn(f"WARNING!!! Rounding mode unrecognised, using FE_TONEAREST. arg(0) = {rm_arg}")
-                c_rm = "FE_TONEAREST"
-            self.rounding_modes_used.add(c_rm)
-            lhs = self._gen(expr_z3.arg(1), symbolTable, cache, result)
-            rhs = self._gen(expr_z3.arg(2), symbolTable, cache, result)
-            if expr_type == 'float':
-                toAppend = "float %s = (float)(%s) + (float)(%s);" % (verification.var_name(expr_z3), lhs, rhs)
-            else:
-                toAppend = "double %s = %s + %s;" % (verification.var_name(expr_z3), lhs, rhs)
-            result.append(toAppend)
+                result.append(f"double {verification.var_name(expr_z3)} = {lhs} {op} {rhs};")
             return verification.var_name(expr_z3)
 
         if z3.is_and(expr_z3):
@@ -368,17 +308,19 @@ class VerifyGenerator():
             lhs_type = self._get_operand_type(inner.arg(0), symbolTable, cache)
             rhs_type = self._get_operand_type(inner.arg(1), symbolTable, cache)
             if z3_util.is_ge(inner):
-                func = self._get_comparison_function("DLT", lhs_type, rhs_type)
+                func = self._get_comparison_function("DNGE", lhs_type, rhs_type)
             elif z3_util.is_gt(inner):
-                func = self._get_comparison_function("DLE", lhs_type, rhs_type)
+                func = self._get_comparison_function("DNGT", lhs_type, rhs_type)
             elif z3_util.is_le(inner):
-                func = self._get_comparison_function("DGT", lhs_type, rhs_type)
+                func = self._get_comparison_function("DNLE", lhs_type, rhs_type)
             elif z3_util.is_lt(inner):
-                func = self._get_comparison_function("DGE", lhs_type, rhs_type)
-            elif z3_util.is_eq(inner):
+                func = self._get_comparison_function("DNLT", lhs_type, rhs_type)
+            elif z3_util.is_smt_eq(inner):
+                func = self._get_comparison_function("DSMT_NE", lhs_type, rhs_type)
+            elif z3_util.is_fp_eq(inner):
                 func = self._get_comparison_function("DNE", lhs_type, rhs_type)
             elif z3_util.is_distinct(inner):
-                func = self._get_comparison_function("DEQ", lhs_type, rhs_type)
+                func = self._get_comparison_function("DSMT_EQ", lhs_type, rhs_type)
             else:
                 raise NotImplementedError(
                     f"Not implemented case in NOT handler for inner expr kind: {inner.decl().kind()}")
@@ -406,9 +348,11 @@ class VerifyGenerator():
         symbolTable = collections.OrderedDict()
         cache = set()
         result = []
-        self._gen(expr_z3, symbolTable, cache, result)   #########STOHERE
+        self._current_rm = "FE_TONEAREST"
+        self._gen(expr_z3, symbolTable, cache, result)
         if len(symbolTable)==0:
-            return symbolTable,'int main(){return 0;}'
+            const_val = 1.0 if z3_util.is_false(expr_z3) else 0.0
+            return symbolTable, CodeTemplate.get_empty_template(const_val)
         # Build variable declarations with correct types
         var_declarations = []
         parse_formats = []
@@ -432,12 +376,8 @@ class VerifyGenerator():
                 raise NotImplementedError("Unknown types in smt")
         x_expr = verification.var_name(expr_z3)   #the last var
         x_body = '\n  '.join(result)
-        non_rne = self.rounding_modes_used - {"FE_TONEAREST"}
-        rm_preamble = f"fesetround({next(iter(non_rne))});" if non_rne else ""
-        rm_restore = "fesetround(FE_TONEAREST);" if non_rne else ""
-        if rm_preamble:
-            x_body = rm_preamble + '\n  ' + x_body
-        self.rounding_modes_used = set()
+        rm_restore = "fesetround(FE_TONEAREST);" if self._current_rm != "FE_TONEAREST" else ""
+        self._current_rm = "FE_TONEAREST"
         x_dim = len(symbolTable)
         return symbolTable, self._get_template() % {
             "array_loads": "\n      ".join(array_loads),

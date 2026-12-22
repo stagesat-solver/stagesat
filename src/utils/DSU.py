@@ -66,14 +66,22 @@ class DSU:
         # single var side -> direct anchor
         if x is not None and y is None:
             rx, Ax, Bx = self.find(x)
-            val_root = (d - b) / a
-            self._set_anchor(rx, val_root)
+            val_x = (d - b) / a
+            if Ax == 0:
+                if Bx != val_x:
+                    raise ValueError("UNSAT: conflicting anchor")
+            else:
+                self._set_anchor(rx, (val_x - Bx) / Ax)
             return
 
         if x is None and y is not None:
             ry, Ay, By = self.find(y)
-            val_root = (b - d) / c
-            self._set_anchor(ry, val_root)
+            val_y = (b - d) / c
+            if Ay == 0:
+                if By != val_y:
+                    raise ValueError("UNSAT: conflicting anchor")
+            else:
+                self._set_anchor(ry, (val_y - By) / Ay)
             return
 
         # two variables: normalize to x = A*y + B

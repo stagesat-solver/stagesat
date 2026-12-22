@@ -96,7 +96,7 @@ helloworld: Benchmarks/div3.c.50.smt2
 
 clean:
 	$(STAGESAT_echo) Cleaning build/ and Results/
-	@rm -vf build/*.c build/foo.symbolTable
+	@rm -vf build/*.c build/foo.symbolTable build/foo.origVars
 	@rm -vfr build/R_square build/R_ulp build/R_verify
 	@rm -vf Results/*
 

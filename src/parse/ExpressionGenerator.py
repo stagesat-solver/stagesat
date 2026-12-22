@@ -21,14 +21,14 @@ class ExpressionGenerator:
         self.inside_or = False
         # Linearity analysis
         self.linearity_info = {}  # Maps expr_id -> (is_linear, expr_str)
-        self.rounding_modes_used = set()
+        self._current_rm = "FE_TONEAREST"
         # Continuous double-precision residual vector generation state
         self.relax_cache = set()
         self.relax_result = []
         self.residual_vars = []
         self.residual_vars_set = set()
         self.relax_inside_or = False
-        self.relax_rounding_modes_used = set()
+        self._relax_current_rm = "FE_TONEAREST"
 
     def reset(self):
         """Reset the generator state."""
@@ -40,13 +40,13 @@ class ExpressionGenerator:
         self.other_constraints = []
         self.inside_or = False
         self.linearity_info = {}
-        self.rounding_modes_used = set()
+        self._current_rm = "FE_TONEAREST"
         self.relax_cache = set()
         self.relax_result = []
         self.residual_vars = []
         self.residual_vars_set = set()
         self.relax_inside_or = False
-        self.relax_rounding_modes_used = set()
+        self._relax_current_rm = "FE_TONEAREST"
 
     @staticmethod
     def _has_uninterpreted_rm(expr_z3) -> bool:
@@ -55,21 +55,29 @@ class ExpressionGenerator:
             return False
         return z3_util.is_uninterpreted_rounding_mode(expr_z3.arg(0))
 
+    def _emit_rm(self, rm_arg, relax=False):
+        c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
+        if c_rm is None:
+            if not relax:
+                warnings.warn(
+                    f"WARNING!!! rounding mode unrecognised, "
+                    f"falling back to FE_TONEAREST: {rm_arg}")
+            c_rm = "FE_TONEAREST"
+        if relax:
+            if c_rm != self._relax_current_rm:
+                self.relax_result.append(f"fesetround({c_rm});")
+                self._relax_current_rm = c_rm
+        else:
+            if c_rm != self._current_rm:
+                self.result.append(f"fesetround({c_rm});")
+                self._current_rm = c_rm
+
     def get_rounding_mode_preamble(self):
-        """Return a fesetround() C statement if any non-RNE rounding mode was used."""
-        non_rne = self.rounding_modes_used - {"FE_TONEAREST"}
-        if not non_rne:
-            return ""
-        if len(non_rne) > 1:
-            warnings.warn(
-                f"WARNING!!! Multiple distinct non-RNE rounding modes used: {non_rne}. "
-                f"Only one fesetround() will be emitted — results may be incorrect.")
-        return f"fesetround({next(iter(non_rne))});"
+        return ""
 
     def get_rounding_mode_restore(self):
-        """Return fesetround(FE_TONEAREST) if a non-default mode was set."""
-        non_rne = self.rounding_modes_used - {"FE_TONEAREST"}
-        return "fesetround(FE_TONEAREST);" if non_rne else ""
+        """Return fesetround(FE_TONEAREST) if the active mode is not FE_TONEAREST."""
+        return "fesetround(FE_TONEAREST);" if self._current_rm != "FE_TONEAREST" else ""
 
     def is_linear(self, expr_z3, symbolTable=None, cache=None):
         """
@@ -98,15 +106,16 @@ class ExpressionGenerator:
         if z3_util.is_variable(expr_z3):
             self.linearity_info[expr_id] = (True, "VAR")
             return True
-        # Constants are linear
+        # Constants are linear only when finite and non-negative-zero
         if z3_util.is_value(expr_z3):
-            self.linearity_info[expr_id] = (True, "CONST")
-            return True
+            ok = z3_util.is_finite_linear_const(expr_z3)
+            self.linearity_info[expr_id] = (ok, "CONST" if ok else "SPECIAL_CONST")
+            return ok
         sort_z3 = expr_z3.decl().kind()
-        # Addition/Subtraction
+        # Addition/Subtraction (RNE only for exact rational linear projection)
         if z3_util.is_fpAdd(expr_z3) and expr_z3.num_args() >= 3:
-            if self._has_uninterpreted_rm(expr_z3):
-                self.linearity_info[expr_id] = (False, "ADD_UNINTERP_RM")
+            if not z3_util.is_RNE(expr_z3.arg(0)):
+                self.linearity_info[expr_id] = (False, "ADD_NON_RNE")
                 return False
             lhs_linear = self.is_linear(expr_z3.arg(1), symbolTable, cache)
             rhs_linear = self.is_linear(expr_z3.arg(2), symbolTable, cache)
@@ -114,8 +123,8 @@ class ExpressionGenerator:
             self.linearity_info[expr_id] = (is_linear, "ADD")
             return is_linear
         if sort_z3 == z3.Z3_OP_FPA_SUB and expr_z3.num_args() >= 3:
-            if self._has_uninterpreted_rm(expr_z3):
-                self.linearity_info[expr_id] = (False, "SUB_UNINTERP_RM")
+            if not z3_util.is_RNE(expr_z3.arg(0)):
+                self.linearity_info[expr_id] = (False, "SUB_NON_RNE")
                 return False
             lhs_linear = self.is_linear(expr_z3.arg(1), symbolTable, cache)
             rhs_linear = self.is_linear(expr_z3.arg(2), symbolTable, cache)
@@ -124,30 +133,22 @@ class ExpressionGenerator:
             return is_linear
         # Multiplication
         if z3_util.is_fpMul(expr_z3) and expr_z3.num_args() >= 3:
-            if self._has_uninterpreted_rm(expr_z3):
-                self.linearity_info[expr_id] = (False, "MUL_UNINTERP_RM")
+            if not z3_util.is_RNE(expr_z3.arg(0)):
+                self.linearity_info[expr_id] = (False, "MUL_NON_RNE")
                 return False
             lhs = expr_z3.arg(1)
             rhs = expr_z3.arg(2)
-            lhs_is_const = z3_util.is_value(lhs)
-            rhs_is_const = z3_util.is_value(rhs)
+            lhs_is_const = z3_util.is_finite_linear_const(lhs)
+            rhs_is_const = z3_util.is_finite_linear_const(rhs)
             lhs_linear = self.is_linear(lhs, symbolTable, cache)
             rhs_linear = self.is_linear(rhs, symbolTable, cache)
             is_linear = (lhs_is_const and rhs_linear) or (rhs_is_const and lhs_linear)
             self.linearity_info[expr_id] = (is_linear, f"MUL(const={lhs_is_const or rhs_is_const})")
             return is_linear
-        # Division
-        if z3_util.is_fpDiv(expr_z3) and expr_z3.num_args() >= 3:
-            if self._has_uninterpreted_rm(expr_z3):
-                self.linearity_info[expr_id] = (False, "DIV_UNINTERP_RM")
-                return False
-            lhs = expr_z3.arg(1)
-            rhs = expr_z3.arg(2)
-            rhs_is_const = z3_util.is_value(rhs)
-            lhs_linear = self.is_linear(lhs, symbolTable, cache)
-            is_linear = rhs_is_const and lhs_linear
-            self.linearity_info[expr_id] = (is_linear, f"DIV(divisor_const={rhs_is_const})")
-            return is_linear
+        # Division (including by constants) is routed through the general objective
+        if z3_util.is_fpDiv(expr_z3):
+            self.linearity_info[expr_id] = (False, "DIV")
+            return False
         # Comparisons
         if sort_z3 in [z3.Z3_OP_FPA_LE, z3.Z3_OP_FPA_LT, z3.Z3_OP_FPA_GE, z3.Z3_OP_FPA_GT]:
             lhs_linear = self.is_linear(expr_z3.arg(0), symbolTable, cache)
@@ -182,7 +183,12 @@ class ExpressionGenerator:
             self.linearity_info[expr_id] = (is_linear, "fpNeg")
             return is_linear
         if sort_z3 == z3.Z3_OP_FPA_TO_FP:
-            is_linear = self.is_linear(expr_z3.arg(1), symbolTable, cache)
+            if (expr_z3.num_args() == 2 and z3_util.is_RNE(expr_z3.arg(0))
+                    and (expr_z3.sort() == expr_z3.arg(1).sort()
+                         or (expr_z3.sort() == z3.Float64() and expr_z3.arg(1).sort() == z3.Float32()))):
+                is_linear = self.is_linear(expr_z3.arg(1), symbolTable, cache)
+            else:
+                is_linear = False
             self.linearity_info[expr_id] = (is_linear, "FPA_TO_FP")
             return is_linear
         # Default: non-linear
@@ -419,7 +425,8 @@ class ExpressionGenerator:
             else:
                 self.other_constraints.append((expr_id, verification.var_name(expr_z3)))
                 comment = f" // {'LINEAR' if is_linear else 'NON-LINEAR'}"
-        func_name = self.get_comparison_function("DEQ", lhs_type, rhs_type)
+        base_eq = "DSMT_EQ" if z3_util.is_smt_eq(expr_z3) else "DEQ"
+        func_name = self.get_comparison_function(base_eq, lhs_type, rhs_type)
         toAppend = f"double {verification.var_name(expr_z3)} = {func_name}({lhs},{rhs});{comment}"
         self.result.append(toAppend)
         return verification.var_name(expr_z3)
@@ -428,17 +435,10 @@ class ExpressionGenerator:
         """Handle arithmetic operations (add, sub, mul, div)."""
         sort_z3 = expr_z3.decl().kind()
         expr_type = 'float' if expr_z3.sort() == z3.FPSort(8, 24) else 'double'
-        rm_arg = expr_z3.arg(0)
-        c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-        if c_rm is None:
-            warnings.warn(
-                f"WARNING!!! arg(0) rounding mode unrecognised, "
-                f"falling back to FE_TONEAREST. arg(0) = {rm_arg}")
-            c_rm = "FE_TONEAREST"
-        self.rounding_modes_used.add(c_rm)
         assert expr_z3.num_args() == 3
         lhs = self._gen_recursive(expr_z3.arg(1))
         rhs = self._gen_recursive(expr_z3.arg(2))
+        self._emit_rm(expr_z3.arg(0))
         if z3_util.is_fpMul(expr_z3):
             op = '*'
         elif z3_util.is_fpDiv(expr_z3):
@@ -460,15 +460,8 @@ class ExpressionGenerator:
     def handle_cast(self, expr_z3):
         """Handle type casting operations."""
         assert expr_z3.num_args() == 2
-        rm_arg = expr_z3.arg(0)
-        c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
-        if c_rm is None:
-            warnings.warn(
-                f"WARNING!!! fpFP rounding mode unrecognised, "
-                f"falling back to FE_TONEAREST: {rm_arg}")
-            c_rm = "FE_TONEAREST"
-        self.rounding_modes_used.add(c_rm)
         x = self._gen_recursive(expr_z3.arg(1))
+        self._emit_rm(expr_z3.arg(0))
         var = verification.var_name(expr_z3)
         if expr_z3.sort() == z3.FPSort(8, 24):
             toAppend = f"float {var} = (float)({x});"
@@ -478,16 +471,11 @@ class ExpressionGenerator:
         return var
 
     def get_relax_rounding_mode_preamble(self):
-        """Return a fesetround() C statement for the relaxed residual evaluator if non-RNE rounding was used."""
-        non_rne = self.relax_rounding_modes_used - {"FE_TONEAREST"}
-        if not non_rne:
-            return ""
-        return f"fesetround({next(iter(non_rne))});"
+        return ""
 
     def get_relax_rounding_mode_restore(self):
-        """Return fesetround(FE_TONEAREST) for relaxed residual evaluator if non-RNE mode was set."""
-        non_rne = self.relax_rounding_modes_used - {"FE_TONEAREST"}
-        return "fesetround(FE_TONEAREST);" if non_rne else ""
+        """Return fesetround(FE_TONEAREST) for relaxed residual evaluator if needed."""
+        return "fesetround(FE_TONEAREST);" if self._relax_current_rm != "FE_TONEAREST" else ""
 
     def generate_relaxed_residuals(self, expr_z3):
         """Generate continuous double-precision residual statements and residual variable list."""
@@ -496,7 +484,7 @@ class ExpressionGenerator:
         self.residual_vars = []
         self.residual_vars_set = set()
         self.relax_inside_or = False
-        self.relax_rounding_modes_used = set()
+        self._relax_current_rm = "FE_TONEAREST"
         self._gen_relax_recursive(expr_z3)
         return self.relax_result, self.residual_vars
 
@@ -546,17 +534,15 @@ class ExpressionGenerator:
             self._record_residual(var)
             return var
         if sort_z3 == z3.Z3_OP_FPA_TO_FP:
-            c_rm = z3_util.get_rounding_mode_c_constant(expr_z3.arg(0)) or "FE_TONEAREST"
-            self.relax_rounding_modes_used.add(c_rm)
             x = self._gen_relax_recursive(expr_z3.arg(1))
+            self._emit_rm(expr_z3.arg(0), relax=True)
             self.relax_result.append(f"double {var} = (double)({x});")
             return var
         if (sort_z3 == z3.Z3_OP_FPA_SUB or z3_util.is_fpMul(expr_z3)
                 or z3_util.is_fpDiv(expr_z3) or z3_util.is_fpAdd(expr_z3)):
-            c_rm = z3_util.get_rounding_mode_c_constant(expr_z3.arg(0)) or "FE_TONEAREST"
-            self.relax_rounding_modes_used.add(c_rm)
             lhs = self._gen_relax_recursive(expr_z3.arg(1))
             rhs = self._gen_relax_recursive(expr_z3.arg(2))
+            self._emit_rm(expr_z3.arg(0), relax=True)
             if z3_util.is_fpMul(expr_z3):
                 op = '*'
             elif z3_util.is_fpDiv(expr_z3):
@@ -706,8 +692,9 @@ class ExpressionGenerator:
             'is_gt': ('DLE', 'CONSTRAINT_NOT_GT'),
             'is_le': ('DGT', 'CONSTRAINT_NOT_LE'),
             'is_lt': ('DGE', 'CONSTRAINT_NOT_LT'),
-            'is_eq': ('DNE', 'CONSTRAINT_NOT_EQ'),
-            'is_distinct': ('DEQ', 'CONSTRAINT_NOT_DISTINCT')
+            'is_smt_eq': ('DSMT_NE', 'CONSTRAINT_NOT_SMT_EQ'),
+            'is_fp_eq': ('DNE', 'CONSTRAINT_NOT_EQ'),
+            'is_distinct': ('DSMT_EQ', 'CONSTRAINT_NOT_DISTINCT')
         }
         for check_name, (func_base, constraint_type) in comparison_map.items():
             check_func = getattr(z3_util, check_name)
