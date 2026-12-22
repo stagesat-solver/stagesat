@@ -201,7 +201,7 @@ class CodeGenerator:
         x_dim = len(symbolTable)
         exact_expr = verification.var_name(expr_z3)
         x_expr = "final_objective" if linear_eq_constraints else exact_expr
-        anchors = self.ulp_transform.anchors
+        anchors = {**self.expr_generator.direct_anchors, **self.ulp_transform.anchors}
         fixed = [(i, anchors[v]) for i, v in enumerate(symbolTable) if v in anchors]
         code = self.template.get_template_ulp() % {
             "anchor_format": "id" * len(fixed),

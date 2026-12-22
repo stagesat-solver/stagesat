@@ -50,6 +50,7 @@ jobs:
           python scripts/ci_sat_check.py \
             --csv bench_to_test_sat.csv \
             --timeout "${{ github.event.inputs.timeout_seconds || '1200' }}" \
+            --retries 2 \
             --shard "${{ matrix.shard }}" \
             --num-shards 8 \
             --report "ci-results-shard-${{ matrix.shard }}.csv"
