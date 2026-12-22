@@ -2,6 +2,22 @@
 
 A floating-point constraint solver via staged optimization.
 
+## Installation from Package Repositories (Beta)
+
+Install StageSAT from PyPI and test the installation using an SMT-LIB input file:
+
+```bash
+sudo apt install clang
+
+python -m pip install stagesat==0.2.0
+
+# for verdict and time
+stagesat /path/to/input.smt2 --bench --time
+
+# only for verdict
+stagesat /path/to/input.smt2 --bench
+```
+
 ## Dependencies
 
 StageSAT requires Python 3.11 or later. The commands below install its dependencies in a Conda environment.
@@ -73,18 +89,3 @@ Results will be stored in `experiment/large.csv`.
 |       [Z3](https://github.com/Z3Prover/z3)       | [v4.8.12](https://github.com/Z3Prover/z3/releases/tag/z3-4.8.12) |
 |       [MathSAT](https://mathsat.fbk.eu/)       | [v5.6.12](https://mathsat.fbk.eu/downloadall.html) |
 
-## Installation from Package Repositories (Beta)
-
-Install StageSAT from PyPI and test the installation using an SMT-LIB input file:
-
-```bash
-sudo apt install clang
-
-python -m pip install stagesat==0.1.0
-
-# for verdict and time
-stagesat /path/to/input.smt2 --bench --time
-
-# only for verdict
-stagesat /path/to/input.smt2 --bench
-```
