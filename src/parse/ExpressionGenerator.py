@@ -22,6 +22,13 @@ class ExpressionGenerator:
         # Linearity analysis
         self.linearity_info = {}  # Maps expr_id -> (is_linear, expr_str)
         self.rounding_modes_used = set()
+        # Continuous double-precision residual vector generation state
+        self.relax_cache = set()
+        self.relax_result = []
+        self.residual_vars = []
+        self.residual_vars_set = set()
+        self.relax_inside_or = False
+        self.relax_rounding_modes_used = set()
 
     def reset(self):
         """Reset the generator state."""
@@ -34,6 +41,12 @@ class ExpressionGenerator:
         self.inside_or = False
         self.linearity_info = {}
         self.rounding_modes_used = set()
+        self.relax_cache = set()
+        self.relax_result = []
+        self.residual_vars = []
+        self.residual_vars_set = set()
+        self.relax_inside_or = False
+        self.relax_rounding_modes_used = set()
 
     @staticmethod
     def _has_uninterpreted_rm(expr_z3) -> bool:
@@ -464,16 +477,177 @@ class ExpressionGenerator:
         self.result.append(toAppend)
         return var
 
+    def get_relax_rounding_mode_preamble(self):
+        """Return a fesetround() C statement for the relaxed residual evaluator if non-RNE rounding was used."""
+        non_rne = self.relax_rounding_modes_used - {"FE_TONEAREST"}
+        if not non_rne:
+            return ""
+        return f"fesetround({next(iter(non_rne))});"
+
+    def get_relax_rounding_mode_restore(self):
+        """Return fesetround(FE_TONEAREST) for relaxed residual evaluator if non-RNE mode was set."""
+        non_rne = self.relax_rounding_modes_used - {"FE_TONEAREST"}
+        return "fesetround(FE_TONEAREST);" if non_rne else ""
+
+    def generate_relaxed_residuals(self, expr_z3):
+        """Generate continuous double-precision residual statements and residual variable list."""
+        self.relax_cache = set()
+        self.relax_result = []
+        self.residual_vars = []
+        self.residual_vars_set = set()
+        self.relax_inside_or = False
+        self.relax_rounding_modes_used = set()
+        self._gen_relax_recursive(expr_z3)
+        return self.relax_result, self.residual_vars
+
+    def _record_residual(self, var):
+        if not self.relax_inside_or and var not in self.residual_vars_set:
+            self.residual_vars_set.add(var)
+            self.residual_vars.append(var)
+
+    def _handle_relax_value(self, expr_z3):
+        """Format constant value as double literal (without trailing 'f')."""
+        val_str = self.handle_value(expr_z3)
+        if expr_z3.sort() == z3.Float32() and val_str.endswith("f"):
+            val_str = val_str[:-1]
+        return val_str
+
+    def _gen_relax_recursive(self, expr_z3):
+        """Recursively emit double-precision relaxed residual C statements."""
+        if z3_util.is_variable(expr_z3):
+            return verification.rename_var(expr_z3.decl().name())
+        if z3_util.is_value(expr_z3):
+            return self._handle_relax_value(expr_z3)
+        expr_id = expr_z3.get_id()
+        var = verification.var_name(expr_z3)
+        if expr_id in self.relax_cache:
+            # If a cached boolean constraint is reused at top-level conjunction, ensure it is recorded
+            if z3.is_bool(expr_z3) and not z3.is_and(expr_z3):
+                self._record_residual(var)
+            return var
+        self.relax_cache.add(expr_id)
+        sort_z3 = expr_z3.decl().kind()
+        if sort_z3 in (z3.Z3_OP_FPA_LE, z3.Z3_OP_FPA_LT, z3.Z3_OP_FPA_GE, z3.Z3_OP_FPA_GT):
+            op_map = {
+                z3.Z3_OP_FPA_LE: "r_DLE",
+                z3.Z3_OP_FPA_LT: "r_DLT",
+                z3.Z3_OP_FPA_GE: "r_DGE",
+                z3.Z3_OP_FPA_GT: "r_DGT",
+            }
+            lhs = self._gen_relax_recursive(expr_z3.arg(0))
+            rhs = self._gen_relax_recursive(expr_z3.arg(1))
+            self.relax_result.append(f"double {var} = {op_map[sort_z3]}({lhs},{rhs});")
+            self._record_residual(var)
+            return var
+        if z3_util.is_eq(expr_z3):
+            lhs = self._gen_relax_recursive(expr_z3.arg(0))
+            rhs = self._gen_relax_recursive(expr_z3.arg(1))
+            self.relax_result.append(f"double {var} = r_DEQ({lhs},{rhs});")
+            self._record_residual(var)
+            return var
+        if sort_z3 == z3.Z3_OP_FPA_TO_FP:
+            c_rm = z3_util.get_rounding_mode_c_constant(expr_z3.arg(0)) or "FE_TONEAREST"
+            self.relax_rounding_modes_used.add(c_rm)
+            x = self._gen_relax_recursive(expr_z3.arg(1))
+            self.relax_result.append(f"double {var} = (double)({x});")
+            return var
+        if (sort_z3 == z3.Z3_OP_FPA_SUB or z3_util.is_fpMul(expr_z3)
+                or z3_util.is_fpDiv(expr_z3) or z3_util.is_fpAdd(expr_z3)):
+            c_rm = z3_util.get_rounding_mode_c_constant(expr_z3.arg(0)) or "FE_TONEAREST"
+            self.relax_rounding_modes_used.add(c_rm)
+            lhs = self._gen_relax_recursive(expr_z3.arg(1))
+            rhs = self._gen_relax_recursive(expr_z3.arg(2))
+            if z3_util.is_fpMul(expr_z3):
+                op = '*'
+            elif z3_util.is_fpDiv(expr_z3):
+                op = '/'
+            elif z3_util.is_fpAdd(expr_z3):
+                op = '+'
+            else:
+                op = '-'
+            self.relax_result.append(f"double {var} = {lhs} {op} {rhs};")
+            return var
+        if z3_util.is_fpNeg(expr_z3):
+            op1 = self._gen_relax_recursive(expr_z3.arg(0))
+            self.relax_result.append(f"double {var} = -({op1});")
+            return var
+        if z3.is_and(expr_z3):
+            if not self.relax_inside_or:
+                # Top-level conjunction: each child contributes directly to residual_vars
+                for i in range(expr_z3.num_args()):
+                    self._gen_relax_recursive(expr_z3.arg(i))
+                return var
+            # Nested AND inside OR: combine via r_BAND (hypot)
+            first_arg = self._gen_relax_recursive(expr_z3.arg(0))
+            self.relax_result.append(f"double {var} = {first_arg};")
+            for i in range(1, expr_z3.num_args()):
+                arg_i = self._gen_relax_recursive(expr_z3.arg(i))
+                self.relax_result.append(f"{var} = r_BAND({var},{arg_i});")
+            return var
+        if z3.is_or(expr_z3):
+            old_inside_or = self.relax_inside_or
+            self.relax_inside_or = True
+            first_arg = self._gen_relax_recursive(expr_z3.arg(0))
+            self.relax_result.append(f"double {var} = {first_arg};")
+            for i in range(1, expr_z3.num_args()):
+                arg_i = self._gen_relax_recursive(expr_z3.arg(i))
+                self.relax_result.append(f"{var} = r_BOR({var},{arg_i});")
+            self.relax_inside_or = old_inside_or
+            self._record_residual(var)
+            return var
+        if z3.is_not(expr_z3):
+            inner = expr_z3.arg(0)
+            if z3.is_or(inner):
+                new_expr = z3.And(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                result_var = self._gen_relax_recursive(new_expr)
+                if self.relax_inside_or:
+                    self.relax_result.append(f"double {var} = {result_var};")
+                return var
+            if z3.is_and(inner):
+                new_expr = z3.Or(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                result_var = self._gen_relax_recursive(new_expr)
+                if self.relax_inside_or:
+                    self.relax_result.append(f"double {var} = {result_var};")
+                return var
+            if z3.is_not(inner):
+                result_var = self._gen_relax_recursive(inner.arg(0))
+                if self.relax_inside_or:
+                    self.relax_result.append(f"double {var} = {result_var};")
+                return var
+            op1 = self._gen_relax_recursive(inner.arg(0))
+            op2 = self._gen_relax_recursive(inner.arg(1))
+            comparison_map = {
+                'is_ge': 'r_DLT',
+                'is_gt': 'r_DLE',
+                'is_le': 'r_DGT',
+                'is_lt': 'r_DGE',
+                'is_eq': 'r_DNE',
+                'is_distinct': 'r_DEQ',
+            }
+            for check_name, func_name in comparison_map.items():
+                if getattr(z3_util, check_name)(inner):
+                    self.relax_result.append(f"double {var} = {func_name}({op1},{op2});")
+                    self._record_residual(var)
+                    return var
+            raise NotImplementedError(
+                f"Not implemented case in relaxed NOT handler for inner expr kind: {inner.decl().kind()}")
+        raise NotImplementedError(
+            f"Not implemented case in relaxed residual generator for expr_z3 = {expr_z3}, kind({sort_z3})")
+
     def handle_and(self, expr_z3):
         """Handle AND operations."""
         if DEBUG:
             print("-- Branch _is_and")
-        toAppendExpr = self._gen_recursive(expr_z3.arg(0))
+        var = verification.var_name(expr_z3)
+        first_arg = self._gen_recursive(expr_z3.arg(0))
+        if expr_z3.num_args() == 1:
+            self.result.append(f"double {var} = {first_arg};")
+            return var
+        self.result.append(f"double {var} = {first_arg};")
         for i in range(1, expr_z3.num_args()):
-            toAppendExpr = f'BAND( {toAppendExpr},{self._gen_recursive(expr_z3.arg(i))} )'
-        toAppend = f"double {verification.var_name(expr_z3)} = {toAppendExpr};"
-        self.result.append(toAppend)
-        return verification.var_name(expr_z3)
+            arg_i = self._gen_recursive(expr_z3.arg(i))
+            self.result.append(f"{var} = BAND({var},{arg_i});")
+        return var
 
     def handle_or(self, expr_z3):
         """Handle OR operations."""
@@ -481,15 +655,17 @@ class ExpressionGenerator:
             print("-- Branch _is_or")
         old_inside_or = self.inside_or
         self.inside_or = True
-        toAppendExpr = self._gen_recursive(expr_z3.arg(0))
+        var = verification.var_name(expr_z3)
+        first_arg = self._gen_recursive(expr_z3.arg(0))
+        self.result.append(f"double {var} = {first_arg};")
         for i in range(1, expr_z3.num_args()):
-            toAppendExpr = f'BOR( {toAppendExpr},{self._gen_recursive(expr_z3.arg(i))} )'
+            arg_i = self._gen_recursive(expr_z3.arg(i))
+            self.result.append(f"{var} = BOR({var},{arg_i});")
         self.inside_or = old_inside_or
-        # add total BOR results as one other_constraints
-        self.other_constraints.append((expr_z3.get_id(), verification.var_name(expr_z3)))
-        toAppend = f"double {verification.var_name(expr_z3)} = {toAppendExpr};"
-        self.result.append(toAppend)
-        return verification.var_name(expr_z3)
+        # add outermost BOR result as one other_constraints entry
+        if not old_inside_or:
+            self.other_constraints.append((expr_z3.get_id(), var))
+        return var
 
     def handle_not(self, expr_z3):
         """Handle NOT operations."""

@@ -10,21 +10,130 @@ class CodeTemplate:
 
     %(matrix_functions)s
 
-    static PyObject* R(PyObject* self, PyObject *args){
+    static inline double stagesat_pow_int(double v, int p) {
+      if (p == 1) return v;
+      if (p == 2) return v * v;
+      if (p == 3) return v * v * v;
+      double res = 1.0;
+      double base = v;
+      int e = p;
+      while (e > 0) {
+        if (e & 1) res *= base;
+        base *= base;
+        e >>= 1;
+      }
+      return res;
+    }
 
-      %(var_declarations)s
-      if (!PyArg_ParseTuple(args,"%(parse_formats)s", %(var_refs)s))
-        return NULL;
+    static double R_c(const double* __stagesat_x) {
+      %(array_loads)s
       %(x_body)s
 
       %(objective_computation)s
-      
+
       %(rm_restore)s
-      return Py_BuildValue("d",%(x_expr)s);
+      return %(x_expr)s;
     }
+
+    static PyObject* R(PyObject* self, PyObject *args){
+      %(var_declarations)s
+      if (!PyArg_ParseTuple(args,"%(parse_formats)s", %(var_refs)s))
+        return NULL;
+      double __stagesat_arr[%(x_dim)s];
+      %(pack_array)s
+      return PyFloat_FromDouble(R_c(__stagesat_arr));
+    }
+
+    static PyObject* R_buf(PyObject* self, PyObject* arg) {
+      Py_buffer view;
+      if (PyObject_GetBuffer(arg, &view, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (view.len < (Py_ssize_t)(%(x_dim)s * sizeof(double))) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Input buffer too small");
+        return NULL;
+      }
+      double res = R_c((const double*)view.buf);
+      PyBuffer_Release(&view);
+      return PyFloat_FromDouble(res);
+    }
+
+    static PyObject* R_pow_buf(PyObject* self, PyObject* args) {
+      PyObject* arr;
+      int p;
+      if (!PyArg_ParseTuple(args, "Oi", &arr, &p))
+        return NULL;
+      Py_buffer view;
+      if (PyObject_GetBuffer(arr, &view, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (view.len < (Py_ssize_t)(%(x_dim)s * sizeof(double))) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Input buffer too small");
+        return NULL;
+      }
+      const double* raw = (const double*)view.buf;
+      double res;
+      if (p == 1) {
+        res = R_c(raw);
+      } else {
+        double tmp[%(x_dim)s];
+        for (int k = 0; k < %(x_dim)s; ++k) {
+          tmp[k] = stagesat_pow_int(raw[k], p);
+        }
+        res = R_c(tmp);
+      }
+      PyBuffer_Release(&view);
+      return PyFloat_FromDouble(res);
+    }
+
+    #ifndef STAGESAT_NO_RES_VEC
+    static inline double r_DEQ(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x - y); }
+    static inline double r_DLE(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x <= y ? 0.0 : (x - y)); }
+    static inline double r_DLT(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x < y ? 0.0 : (x - y) + 1.0); }
+    static inline double r_DGE(double x, double y) { return r_DLE(y, x); }
+    static inline double r_DGT(double x, double y) { return r_DLT(y, x); }
+    static inline double r_DNE(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : ((x == y) ? 1.0 : 0.0); }
+    static inline double r_BAND(double x, double y) { return hypot(x, y); }
+    static inline double r_BOR(double x, double y) { return x * y; }
+
+    static void eval_res_relax(const double* __stagesat_x, double* __stagesat_out) {
+      %(relax_array_loads)s
+      %(relax_body)s
+      %(relax_stores)s
+      %(relax_rm_restore)s
+    }
+
+    static PyObject* R_vec(PyObject* self, PyObject* args) {
+      PyObject *x_obj, *out_obj;
+      if (!PyArg_ParseTuple(args, "OO", &x_obj, &out_obj))
+        return NULL;
+      Py_buffer xv, ov;
+      if (PyObject_GetBuffer(x_obj, &xv, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (PyObject_GetBuffer(out_obj, &ov, PyBUF_WRITABLE) < 0) {
+        PyBuffer_Release(&xv);
+        return NULL;
+      }
+      if (xv.len < (Py_ssize_t)(%(x_dim)s * sizeof(double)) || ov.len < (Py_ssize_t)(%(n_res)s * sizeof(double))) {
+        PyBuffer_Release(&xv);
+        PyBuffer_Release(&ov);
+        PyErr_SetString(PyExc_ValueError, "Buffer too small");
+        return NULL;
+      }
+      eval_res_relax((const double*)xv.buf, (double*)ov.buf);
+      PyBuffer_Release(&xv);
+      PyBuffer_Release(&ov);
+      Py_RETURN_NONE;
+    }
+    #endif
 
     static PyMethodDef methods[] = {
       {"R", R, METH_VARARGS, NULL},
+      {"R_buf", R_buf, METH_O, NULL},
+      {"R_pow_buf", R_pow_buf, METH_VARARGS, NULL},
+    #ifndef STAGESAT_NO_RES_VEC
+      {"R_vec", R_vec, METH_VARARGS, NULL},
+    #endif
       {NULL, NULL, 0, NULL}
     };
 
@@ -52,6 +161,13 @@ class CodeTemplate:
         return NULL;
 
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
+      PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
+    #ifndef STAGESAT_NO_RES_VEC
+      PyModule_AddIntConstant(module, "n_res", %(n_res)s);
+      PyModule_AddObject(module, "R_vec_c_capsule", PyCapsule_New((void*)eval_res_relax, "R_vec_c", NULL));
+    #else
+      PyModule_AddIntConstant(module, "n_res", 0);
+    #endif
       return module;
     }
 
@@ -64,24 +180,90 @@ class CodeTemplate:
     #include "stagesat.h"
     #include <math.h>
     #include <fenv.h>
-    
+
     %(ulp_projection)s
     %(ulp_f32_projection)s
-    static PyObject* R(PyObject* self, PyObject *args){
 
-      %(var_declarations)s
-      if (!PyArg_ParseTuple(args,"%(parse_formats)s", %(var_refs)s))
-        return NULL;
+    static inline double stagesat_pow_int(double v, int p) {
+      if (p == 1) return v;
+      if (p == 2) return v * v;
+      if (p == 3) return v * v * v;
+      double res = 1.0;
+      double base = v;
+      int e = p;
+      while (e > 0) {
+        if (e & 1) res *= base;
+        base *= base;
+        e >>= 1;
+      }
+      return res;
+    }
+
+    static double R_c(const double* __stagesat_x) {
+      %(array_loads)s
       %(x_body)s
 
       %(objective_computation)s
-      
+
       %(rm_restore)s
-      return Py_BuildValue("d",%(x_expr)s);
+      return %(x_expr)s;
+    }
+
+    static PyObject* R(PyObject* self, PyObject *args){
+      %(var_declarations)s
+      if (!PyArg_ParseTuple(args,"%(parse_formats)s", %(var_refs)s))
+        return NULL;
+      double __stagesat_arr[%(x_dim)s];
+      %(pack_array)s
+      return PyFloat_FromDouble(R_c(__stagesat_arr));
+    }
+
+    static PyObject* R_buf(PyObject* self, PyObject* arg) {
+      Py_buffer view;
+      if (PyObject_GetBuffer(arg, &view, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (view.len < (Py_ssize_t)(%(x_dim)s * sizeof(double))) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Input buffer too small");
+        return NULL;
+      }
+      double res = R_c((const double*)view.buf);
+      PyBuffer_Release(&view);
+      return PyFloat_FromDouble(res);
+    }
+
+    static PyObject* R_pow_buf(PyObject* self, PyObject* args) {
+      PyObject* arr;
+      int p;
+      if (!PyArg_ParseTuple(args, "Oi", &arr, &p))
+        return NULL;
+      Py_buffer view;
+      if (PyObject_GetBuffer(arr, &view, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (view.len < (Py_ssize_t)(%(x_dim)s * sizeof(double))) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Input buffer too small");
+        return NULL;
+      }
+      const double* raw = (const double*)view.buf;
+      double res;
+      if (p == 1) {
+        res = R_c(raw);
+      } else {
+        double tmp[%(x_dim)s];
+        for (int k = 0; k < %(x_dim)s; ++k) {
+          tmp[k] = stagesat_pow_int(raw[k], p);
+        }
+        res = R_c(tmp);
+      }
+      PyBuffer_Release(&view);
+      return PyFloat_FromDouble(res);
     }
 
     static PyMethodDef methods[] = {
       {"R", R, METH_VARARGS, NULL},
+      {"R_buf", R_buf, METH_O, NULL},
+      {"R_pow_buf", R_pow_buf, METH_VARARGS, NULL},
       {NULL, NULL, 0, NULL}
     };
 
@@ -109,6 +291,7 @@ class CodeTemplate:
         return NULL;
 
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
+      PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
       return module;
     }
     """
@@ -120,12 +303,29 @@ class CodeTemplate:
     #include <math.h>
     #include <fenv.h>
 
+    static double R_c(const double* __stagesat_x) {
+      return 0.0;
+    }
+
+    static void eval_res_relax(const double* __stagesat_x, double* __stagesat_out) {
+    }
+
     static PyObject* R(PyObject* self, PyObject *args){
-      return PyFloat_FromDouble(0.0);  // Fixed: Must return PyObject*, not double
+      return PyFloat_FromDouble(0.0);
+    }
+
+    static PyObject* R_buf(PyObject* self, PyObject* arg) {
+      return PyFloat_FromDouble(0.0);
+    }
+
+    static PyObject* R_pow_buf(PyObject* self, PyObject* args) {
+      return PyFloat_FromDouble(0.0);
     }
 
     static PyMethodDef methods[] = {
       {"R", R, METH_VARARGS, NULL},
+      {"R_buf", R_buf, METH_O, NULL},
+      {"R_pow_buf", R_pow_buf, METH_VARARGS, NULL},
       {NULL, NULL, 0, NULL}
     };
 
@@ -152,7 +352,10 @@ class CodeTemplate:
       if (module == NULL)
         return NULL;
 
-      PyModule_AddIntConstant(module, "dim", 0);  // Fixed: Use actual value instead of placeholder
+      PyModule_AddIntConstant(module, "dim", 0);
+      PyModule_AddIntConstant(module, "n_res", 0);
+      PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
+      PyModule_AddObject(module, "R_vec_c_capsule", PyCapsule_New((void*)eval_res_relax, "R_vec_c", NULL));
       return module;
     }
     """

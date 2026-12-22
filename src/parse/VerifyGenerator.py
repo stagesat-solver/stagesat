@@ -17,23 +17,44 @@ class VerifyGenerator():
     #include "stagesat.h"
     #include <math.h>
     #include <fenv.h>
-    
+
+    static double R_c(const double* __stagesat_x) {
+      %(array_loads)s
+      %(x_body)s
+
+      %(rm_restore)s
+      return %(x_expr)s;
+    }
+
     static PyObject* R(PyObject* self, PyObject *args){
-    
       %(var_declarations)s
       if (!PyArg_ParseTuple(args,"%(parse_formats)s", %(var_refs)s))
         return NULL;
-      %(x_body)s
-      
-      %(rm_restore)s
-      return Py_BuildValue("d",%(x_expr)s);
+      double __stagesat_arr[%(x_dim)s];
+      %(pack_array)s
+      return PyFloat_FromDouble(R_c(__stagesat_arr));
     }
-    
+
+    static PyObject* R_buf(PyObject* self, PyObject* arg) {
+      Py_buffer view;
+      if (PyObject_GetBuffer(arg, &view, PyBUF_CONTIG_RO) < 0)
+        return NULL;
+      if (view.len < (Py_ssize_t)(%(x_dim)s * sizeof(double))) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "Input buffer too small");
+        return NULL;
+      }
+      double res = R_c((const double*)view.buf);
+      PyBuffer_Release(&view);
+      return PyFloat_FromDouble(res);
+    }
+
     static PyMethodDef methods[] = {
       {"R", R, METH_VARARGS, NULL},
+      {"R_buf", R_buf, METH_O, NULL},
       {NULL, NULL, 0, NULL}
     };
-    
+
     static struct PyModuleDef moduledef = {
       PyModuleDef_HEAD_INIT,
       #ifdef MODULE_NAME
@@ -49,15 +70,16 @@ class VerifyGenerator():
       NULL,            /* m_clear */
       NULL,            /* m_free */
     };
-    
+
     PyMODINIT_FUNC
     PyInit_foo(void)
     {
       PyObject* module = PyModule_Create(&moduledef);
       if (module == NULL)
         return NULL;
-    
+
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
+      PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
       return module;
     }
     """
@@ -296,29 +318,23 @@ class VerifyGenerator():
 
         if z3.is_and(expr_z3):
             if DEBUG: print("-- Branch _is_and")
-            ##TODO Not sure if symbolTable will be treated in a multi-threaded way
-            toAppendExpr = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            var = verification.var_name(expr_z3)
+            first_arg = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            result.append(f"double {var} = {first_arg};")
             for i in range(1, expr_z3.num_args()):
-                toAppendExpr = 'BAND( %s,%s )' % (toAppendExpr, self._gen(expr_z3.arg(i), symbolTable, cache, result))
-            toAppend = "double %s = %s; " \
-                       % (verification.var_name(expr_z3), \
-                          toAppendExpr, \
-                          )
-            result.append(toAppend)
-            return verification.var_name(expr_z3)
+                arg_i = self._gen(expr_z3.arg(i), symbolTable, cache, result)
+                result.append(f"{var} = BAND({var},{arg_i});")
+            return var
 
         if z3.is_or(expr_z3):
             if DEBUG: print("-- Branch _is_or")
-            # Handle OR by combining all arguments with BOR (boolean OR)
-            toAppendExpr = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            var = verification.var_name(expr_z3)
+            first_arg = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            result.append(f"double {var} = {first_arg};")
             for i in range(1, expr_z3.num_args()):
-                toAppendExpr = 'BOR( %s,%s )' % (toAppendExpr, self._gen(expr_z3.arg(i), symbolTable, cache, result))
-            toAppend = "double %s = %s; " \
-                       % (verification.var_name(expr_z3), \
-                          toAppendExpr, \
-                          )
-            result.append(toAppend)
-            return verification.var_name(expr_z3)
+                arg_i = self._gen(expr_z3.arg(i), symbolTable, cache, result)
+                result.append(f"{var} = BOR({var},{arg_i});")
+            return var
 
         if z3.is_not(expr_z3):
             if DEBUG:
@@ -397,15 +413,21 @@ class VerifyGenerator():
         var_declarations = []
         parse_formats = []
         var_refs = []
-        for var_name, var_type in symbolTable.items():
+        array_loads = []
+        pack_array = []
+        for idx, (var_name, var_type) in enumerate(symbolTable.items()):
             if var_type == Sort.Float32:
                 var_declarations.append(f"float {var_name};")
                 parse_formats.append("f")  # 'f' for float in PyArg_ParseTuple
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"float {var_name} = (float)__stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = (double){var_name};")
             elif var_type == Sort.Float64:
                 var_declarations.append(f"double {var_name};")
                 parse_formats.append("d")  # 'd' for double
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"double {var_name} = __stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = {var_name};")
             else:
                 raise NotImplementedError("Unknown types in smt")
         x_expr = verification.var_name(expr_z3)   #the last var
@@ -418,7 +440,9 @@ class VerifyGenerator():
         self.rounding_modes_used = set()
         x_dim = len(symbolTable)
         return symbolTable, self._get_template() % {
-            "var_declarations": "\n  ".join(var_declarations),
+            "array_loads": "\n      ".join(array_loads),
+            "pack_array": "\n      ".join(pack_array),
+            "var_declarations": "\n      ".join(var_declarations),
             "parse_formats": "".join(parse_formats),
             "var_refs": ", ".join(var_refs),
             "x_expr": x_expr,

@@ -54,19 +54,28 @@ class CodeGenerator:
     double obj_others = {other_obj};
     // Combined objective
     double final_objective = obj_linear_eq + obj_others;"""
-        # Build variable declarations
+        # Build variable declarations & array-load / pack helpers
         var_declarations = []
         parse_formats = []
         var_refs = []
-        for var_name, var_type in symbolTable.items():
+        array_loads = []
+        pack_array = []
+        relax_array_loads = []
+        for idx, (var_name, var_type) in enumerate(symbolTable.items()):
             if var_type == Sort.Float32:
                 var_declarations.append(f"float {var_name};")
                 parse_formats.append("f")
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"float {var_name} = (float)__stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = (double){var_name};")
+                relax_array_loads.append(f"double {var_name} = __stagesat_x[{idx}];")
             elif var_type == Sort.Float64:
                 var_declarations.append(f"double {var_name};")
                 parse_formats.append("d")
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"double {var_name} = __stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = {var_name};")
+                relax_array_loads.append(f"double {var_name} = __stagesat_x[{idx}];")
             else:
                 raise NotImplementedError("Unknown types in SMT")
         x_body = '\n  '.join(self.expr_generator.result)
@@ -74,11 +83,21 @@ class CodeGenerator:
         rm_restore = self.expr_generator.get_rounding_mode_restore()
         if rm_preamble:
             x_body = rm_preamble + '\n  ' + x_body
+        # Generate continuous double-precision residual vector evaluator for Stage 1.5 Gauss-Newton
+        relax_stmts, residual_vars = self.expr_generator.generate_relaxed_residuals(expr_z3)
+        relax_body = '\n      '.join(relax_stmts)
+        relax_rm_preamble = self.expr_generator.get_relax_rounding_mode_preamble()
+        relax_rm_restore = self.expr_generator.get_relax_rounding_mode_restore()
+        if relax_rm_preamble:
+            relax_body = relax_rm_preamble + '\n      ' + relax_body
+        relax_stores = '\n      '.join(f"__stagesat_out[{idx}] = {v};" for idx, v in enumerate(residual_vars))
         x_dim = len(symbolTable)
         x_expr = "final_objective" if (linear_eq_constraints and square_code) else verification.var_name(expr_z3)
         code = self.template.get_template() % {
             "matrix_functions": square_code,
-            "var_declarations": "\n  ".join(var_declarations),
+            "array_loads": "\n      ".join(array_loads),
+            "pack_array": "\n      ".join(pack_array),
+            "var_declarations": "\n      ".join(var_declarations),
             "parse_formats": "".join(parse_formats),
             "var_refs": ", ".join(var_refs),
             "x_body": x_body,
@@ -86,7 +105,12 @@ class CodeGenerator:
             "return_expr": x_expr,
             "x_dim": x_dim,
             "x_expr": x_expr,
-            "rm_restore": rm_restore
+            "rm_restore": rm_restore,
+            "relax_array_loads": "\n      ".join(relax_array_loads),
+            "relax_body": relax_body,
+            "relax_stores": relax_stores,
+            "relax_rm_restore": relax_rm_restore,
+            "n_res": len(residual_vars),
         }
         return symbolTable, code
 
@@ -135,19 +159,25 @@ class CodeGenerator:
             objective_lines.append(f'    double final_objective = {combined};')
             objective_computation = "\n".join(objective_lines)
             return_expr = "final_objective"
-            # Build variable declarations
+            # Build variable declarations & array-load / pack helpers
         var_declarations = []
         parse_formats = []
         var_refs = []
-        for var_name, var_type in symbolTable.items():
+        array_loads = []
+        pack_array = []
+        for idx, (var_name, var_type) in enumerate(symbolTable.items()):
             if var_type == Sort.Float32:
                 var_declarations.append(f"float {var_name};")
                 parse_formats.append("f")
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"float {var_name} = (float)__stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = (double){var_name};")
             elif var_type == Sort.Float64:
                 var_declarations.append(f"double {var_name};")
                 parse_formats.append("d")
                 var_refs.append(f"&{var_name}")
+                array_loads.append(f"double {var_name} = __stagesat_x[{idx}];")
+                pack_array.append(f"__stagesat_arr[{idx}] = {var_name};")
             else:
                 raise NotImplementedError("Unknown types in SMT")
         x_body = '\n  '.join(self.expr_generator.result)
@@ -160,7 +190,9 @@ class CodeGenerator:
         code = self.template.get_template_ulp() % {
             "ulp_projection": d_code,
             "ulp_f32_projection": f_code,
-            "var_declarations": "\n  ".join(var_declarations),
+            "array_loads": "\n      ".join(array_loads),
+            "pack_array": "\n      ".join(pack_array),
+            "var_declarations": "\n      ".join(var_declarations),
             "parse_formats": "".join(parse_formats),
             "var_refs": ", ".join(var_refs),
             "x_body": x_body,

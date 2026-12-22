@@ -34,10 +34,18 @@ def var_hash(expr_z3):
     return "_x_" + str(expr_z3.hash())
 
 def _collect_vars(all_vars, expr):
-    if z3.is_const(expr) and expr.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-        all_vars.add(expr)
-    for child in expr.children():
-        _collect_vars(all_vars, child)
+    visited = set()
+    stack = [expr]
+    while stack:
+        cur = stack.pop()
+        cid = cur.get_id()
+        if cid in visited:
+            continue
+        visited.add(cid)
+        if z3.is_const(cur) and cur.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+            all_vars.add(cur)
+        else:
+            stack.extend(cur.children())
 
 def _to_z3_fp(val, sort):
     # Flatten numpy scalars/0-d arrays to Python numbers

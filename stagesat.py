@@ -1,9 +1,15 @@
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import sympy
 import z3
 import numpy as np
 import scipy.optimize as op
 import argparse
-import sys, os
+import sys
 import time
 import collections
 import subprocess
@@ -42,7 +48,7 @@ def create_typed_input(X, symbolTable):
 def worker_process(args, worker_id, queue, stop_event):
     """The function that each worker process will execute."""
     i = 2 if args.use_large else worker_id
-    result = op_mcmc.mcmc(args, i, stop_event)
+    result = op_mcmc.mcmc(args, i, stop_event, worker_id)
     queue.put(result)
 
 def get_parser():
@@ -124,15 +130,17 @@ def main():
     if args.suppressWarning:
         warnings.filterwarnings("ignore")
     t_start = time.time()
-    # use z3 frontend
-    with open("STAGESAT_IN.txt") as f:
-        try:
-            expr_z3_lis = z3.parse_smt2_file(f.read().rstrip())
-            expr_z3 = z3.And(expr_z3_lis)
-            expr_z3 = z3.simplify(expr_z3)
-        except z3.Z3Exception as e:
-            print(e)
-            sys.stderr.write("[stagesat] The Z3 front-end fails when verifying the model.\n")
+    # use z3 frontend only when verification or constraint printing is enabled
+    expr_z3 = None
+    if args.verify or args.showConstraint:
+        with open("STAGESAT_IN.txt") as f:
+            try:
+                expr_z3_lis = z3.parse_smt2_file(f.read().rstrip())
+                expr_z3 = z3.And(expr_z3_lis)
+                expr_z3 = z3.simplify(expr_z3)
+            except z3.Z3Exception as e:
+                print(e)
+                sys.stderr.write("[stagesat] The Z3 front-end fails when verifying the model.\n")
     with open("build/foo.symbolTable", "rb") as f:
         symbolTable = pickle.load(f)
     if len(symbolTable) == 0:

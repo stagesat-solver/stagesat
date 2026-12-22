@@ -63,6 +63,7 @@ build/R_square/foo_square_large.so: include/R_square/stagesat_large.h build/foo_
 	@clang -O3 -fPIC build/foo_square_large_tmp.c $(DLIBFLAG) -o $@ $(PYTHONINC) -I include/R_square $(PYTHONLIB) \
 		-DPyInit_foo=PyInit_foo_square_large \
 		-DMODULE_NAME=\"foo_square_large\" \
+		-DSTAGESAT_NO_RES_VEC \
 		-fbracket-depth=3000 -frounding-math
 	@rm -f build/foo_square_large_tmp.c
 
