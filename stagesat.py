@@ -13,12 +13,10 @@ import sys
 import time
 import collections
 import subprocess
-import multiprocessing as mp
 import warnings
 import struct
 import pickle
 import importlib
-import threading
 
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent / 'src'))
@@ -26,14 +24,6 @@ from src.utils.sort import Sort
 import src.optimization.mcmc_cython as op_mcmc
 import src.utils.verification as verification
 np.set_printoptions(precision=2000, suppress=True)
-
-def str2bool(v: str) -> bool:
-    if v.lower() in ('yes', 'true', 't', 'y', '1'):
-        return True
-    elif v.lower() in ('no', 'false', 'f', 'n', '0'):
-        return False
-    else:
-        raise argparse.ArgumentTypeError('Boolean value expected.')
 
 def create_typed_input(X, symbolTable):
     """Convert numpy array to correct types based on symbolTable"""
@@ -45,17 +35,11 @@ def create_typed_input(X, symbolTable):
             typed_X.append(np.float64(X[idx]))
     return typed_X
 
-def worker_process(args, worker_id, queue, stop_event):
-    """The function that each worker process will execute."""
-    i = 2 if args.use_large else worker_id
-    result = op_mcmc.mcmc(args, i, stop_event, worker_id)
-    queue.put(result)
-
 def get_parser():
     parser = argparse.ArgumentParser(prog='stagesat')
     parser.add_argument('-v', '--version', action='version', version='%(prog) version 2.0.0')
     parser.add_argument('--niter', help='niter in basinhopping', action='store', type=int, required=False, default=30)
-    parser.add_argument('--nStartOver', help='startOver times', action='store', type=int, required=False, default=30)
+    parser.add_argument('--nStartOver', help='startOver times', action='store', type=int, required=False, default=480)
     parser.add_argument('--method', help='Local minimization procedure', default='powell',
                         choices=['powell', 'slsqp', 'cg', 'l-bfgs-b', 'cobyla', 'tnc', 'bfgs', 'nelder-mead',
                                  'noop_min']
@@ -88,9 +72,6 @@ def get_parser():
     parser.add_argument('--round2_activate', help='threshold  for round2', action='store', type=float, default=0.7)
     parser.add_argument('--round1_force', help='threshold for further run (regardless of round1)', action='store', type=float, default=0.9)
     parser.add_argument('--large_dim', help='threshold for large benchmarks', action='store', type=float, default=531)
-    parser.add_argument("--multi", help="multi-processing (default: true)", default=True, action='store', type=str2bool)
-    # parser.add_argument("--single", help="single processor  (default: true)",default=True,action='store')
-    # parser.add_argument("--round2", help="activate round2 when unsat (default: false)",default=False,action='store_true')
     parser.add_argument("--round2_niter", help="niter for round2", action='store', type=int, required=False, default=10)
     parser.add_argument("--round3_niter", help="niter for round3", action='store', type=int, required=False, default=10)
     parser.add_argument("--round3_stepsize", help="stepsize for round3", action='store', type=float, required=False,
@@ -114,7 +95,6 @@ def configure(args):
         args.showResult = False
         args.showTime = False
         args.suppressWarning = True
-        args.multi = True
     if args.debug:
         args.verify = True
         args.verify2 = True
@@ -167,36 +147,10 @@ def main():
     except Exception as _e:
         print("[stagesat] Warning: failed to persist f32 mask:", _e)
     if args.showTime:
-        print("[stagesat] ENTERING: main_multi")
-    results_queue = mp.Queue()
-    stop_event = mp.Event()
-    processes = [mp.Process(target=worker_process, args=(args, i, results_queue, stop_event))
-                 for i in range(mp.cpu_count())]
-    for p in processes:
-        p.start()
-    X_star = None
-    R_star = float('inf')
-    num_workers_finished = 0
-    worker_times = []
-    try:
-        while num_workers_finished < len(processes):
-            X, R, cpu_time = results_queue.get()
-            worker_times.append(cpu_time)
-            num_workers_finished += 1
-            if R <= R_star:
-                R_star = R
-                X_star = X
-            if R_star == 0:
-                if args.showTime:
-                    print("[stagesat Host] Optimal solution found. Terminating workers.")
-                stop_event.set()
-                break
-    finally:
-        for p in processes:
-            if p.is_alive():
-                p.terminate()
-            p.join()
-    if X_star.ndim == 0: X_star = np.array([X_star[()]])
+        print("[stagesat] ENTERING: main")
+    X_star, R_star, solve_cpu_time = op_mcmc.mcmc(args)
+    if X_star.ndim == 0:
+        X_star = np.array([X_star[()]])
     if R_star == 0:
         print('sat')
     else:
@@ -240,11 +194,11 @@ def main():
         print("nVar = ", len(symbolTable))
     if args.showTime:
         print("[stagesat] Time elapsed:")
-        print("  solve (all) cpu time : %g seconds" % (max(worker_times)))
+        print("  solve cpu time : %g seconds" % solve_cpu_time)
         print("  verify : %g seconds" % (t_verify - t_mcmc))
         print("\n  Total        : %g seconds" % (t_verify - t_start))
     if args.cpuTime:
-        print(max(worker_times))
+        print(solve_cpu_time)
     if args.time:
         print(t_mcmc - t_start)
 

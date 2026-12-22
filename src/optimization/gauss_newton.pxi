@@ -167,7 +167,7 @@ cdef tuple _damped_step(_LogSpace space, z, residual, double merit, double dampi
 
 cdef cnp.ndarray _log_space_gauss_newton(
         cnp.ndarray base, R_vec_c_fn residual_fn, R_c_fn ulp_fn,
-        int m, stop_event, int max_iters=150):
+        int m, int max_iters=150):
     """Refine coupled variables using damped Gauss–Newton in log coordinates."""
     cdef _LogSpace space = _LogSpace(base, m)
     space.residual_fn = residual_fn
@@ -181,8 +181,6 @@ cdef cnp.ndarray _log_space_gauss_newton(
     if not np.all(np.isfinite(residual)):
         return base
     for iteration in range(max_iters):
-        if stop_event.is_set():
-            raise _StopRequested()
         if not isfinite(merit) or merit < 1e-30:
             break
         with nogil:

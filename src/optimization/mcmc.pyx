@@ -1,4 +1,4 @@
-"""StageSAT worker entry point and bindings to the generated C objectives.
+"""StageSAT solver entry point and bindings to the generated C objectives.
 
 _search.py controls the stages and restarts. The included Cython kernels share
 the function pointer types below and compile into the same extension.
@@ -14,9 +14,9 @@ cimport numpy as cnp
 from cpython.pycapsule cimport PyCapsule_GetPointer
 
 if __package__:
-    from ._search import Search, _StopRequested, _ZeroFound, BasinHoppingCallback, noop_min
+    from ._search import Search, _ZeroFound, BasinHoppingCallback, noop_min
 else:  # Direct import of the in-place extension from src/optimization.
-    from _search import Search, _StopRequested, _ZeroFound, BasinHoppingCallback, noop_min
+    from _search import Search, _ZeroFound, BasinHoppingCallback, noop_min
 
 ctypedef double (*R_c_fn)(const double*) noexcept nogil
 ctypedef void (*R_vec_c_fn)(const double*, double*) noexcept nogil
@@ -60,7 +60,7 @@ include "gauss_newton.pxi"
 
 
 cdef class _Problem:
-    """Bind the generated functions and precision mask once per worker."""
+    """Bind the generated functions and precision mask."""
     cdef readonly int dim
     cdef readonly dict anchors
     cdef readonly bint can_refine
@@ -68,10 +68,8 @@ cdef class _Problem:
     cdef R_c_fn square_fn, ulp_fn
     cdef R_vec_c_fn residual_fn
     cdef cnp.ndarray f32, f64
-    cdef object stop_event
 
-    def __init__(self, stop_event):
-        self.stop_event = stop_event
+    def __init__(self):
         self.dim = foo_square.dim
         self.anchors = getattr(foo_ulp, "anchors", {})
         self.square_fn = <R_c_fn>PyCapsule_GetPointer(foo_square.R_c_capsule, "R_c")
@@ -97,12 +95,12 @@ cdef class _Problem:
 
     def square_objective(self, int power):
         cdef _ScaledObj objective = _ScaledObj(power)
-        objective.configure(self.dim, self.stop_event, self.square_fn, self.ulp_fn)
+        objective.configure(self.dim, self.square_fn, self.ulp_fn)
         return objective
 
     def neighborhood(self, center):
         cdef _UlpNearObj objective = _UlpNearObj(_as_vector(center, self.dim), self.f32, self.f64)
-        objective.configure(self.dim, self.stop_event, self.ulp_fn, NULL)
+        objective.configure(self.dim, self.ulp_fn, NULL)
         return objective
 
     def gauss_newton(self, x):
@@ -110,13 +108,12 @@ cdef class _Problem:
             raise ValueError("Gauss–Newton requires a residual vector and at least two variables")
         return _log_space_gauss_newton(
             _as_vector(x, self.dim), self.residual_fn, self.ulp_fn,
-            self.n_res, self.stop_event,
+            self.n_res,
         )
 
 
-def mcmc(args, int i, stop_event, int worker_id=0):
-    """Return the best assignment, its ULP score, and this worker's CPU time."""
+def mcmc(args):
+    """Return the best assignment, its ULP score, and solve CPU time."""
     start = time.process_time()
-    search = Search(_Problem(stop_event), args, stop_event)
-    x, ulp = search.run(worker_id, default_power=i + 1)
+    x, ulp = Search(_Problem(), args).run()
     return x, ulp, time.process_time() - start

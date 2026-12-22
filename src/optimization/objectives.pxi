@@ -95,16 +95,13 @@ cpdef cnp.ndarray transform_fp_separated(
 
 
 cdef class _Objective:
-    """Reuse a worker-local buffer. Only copy coordinates when returning a point."""
+    """Reuse a single scratch buffer. Only copy coordinates when returning a point."""
     cdef R_c_fn fn, verify_zero
     cdef int dim
     cdef cnp.ndarray buffer
-    cdef object stop_event
-    cdef unsigned int check_counter
 
-    cdef void configure(self, int dim, stop_event, R_c_fn fn, R_c_fn verify_zero):
+    cdef void configure(self, int dim, R_c_fn fn, R_c_fn verify_zero):
         self.dim = dim
-        self.stop_event = stop_event
         self.fn = fn
         self.verify_zero = verify_zero
         self.buffer = np.empty(dim, dtype=np.float64)
@@ -121,9 +118,6 @@ cdef class _Objective:
 
         if self.fn == NULL:
             raise RuntimeError("Objective has no evaluation function")
-        self.check_counter += 1
-        if (self.check_counter & 2047) == 0 and self.stop_event.is_set():
-            raise _StopRequested()
 
         with nogil:
             point = self._coordinates(<const double*>arr.data)

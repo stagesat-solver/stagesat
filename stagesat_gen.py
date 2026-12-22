@@ -1,6 +1,12 @@
+import os
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 import z3
 import argparse
-import sys, os
+import sys
 import warnings
 import pickle
 import src.utils.verification as verification
@@ -239,10 +245,6 @@ def get_parser():
     parser.add_argument('--command_compilation',
                         help='the command used to compile the generated foo.c to foo.so',
                         default='clang -O3 -fbracket-depth=2048 -fPIC')
-    parser.add_argument("--multi", help="multi-processing (default: false)",
-                        default=False, action='store_true')
-    parser.add_argument("--multiMessage", help="multi-processing message",
-                        default=False, action='store_true')
     parser.add_argument("--suppressWarning", help="Suppress warnings",
                         default=False, action='store_true')
     parser.add_argument('--square', action='store_true')

@@ -1,4 +1,4 @@
-"""Search policy for one worker. The compiled problem supplies the objectives."""
+"""Search policy for single-threaded solving. The compiled problem supplies the objectives."""
 
 import random
 
@@ -13,17 +13,12 @@ class _ZeroFound(Exception):
         self.x = x
 
 
-class _StopRequested(Exception):
-    """Another worker has already found a solution."""
-
-
 class BasinHoppingCallback:
-    def __init__(self, stop_event, threshold=-1.0):
-        self.stop_event = stop_event
+    def __init__(self, threshold=-1.0):
         self.threshold = threshold
 
     def __call__(self, x, f, accepted):
-        return self.stop_event.is_set() or f == 0 or (self.threshold > 0 and f < self.threshold)
+        return f == 0 or (self.threshold > 0 and f < self.threshold)
 
 
 def noop_min(fun, x0, args, **options):
@@ -48,23 +43,25 @@ def _inverse_scale(x, power):
     return np.sign(x) * (np.abs(x) ** (1.0 / power))
 
 
+_DEFAULT_POWERS = (1, 3, 5, 2, 7, 9, 11, 13)
+_LARGE_POWERS = (3, 3, 1, 3, 3, 5)
 _LARGE_STARTS = (0.8, 0.88, 0.90, 1.0, 0.75, 0.85, 0.70, 0.95, 0.60, 0.50)
 
 
-def _starting_point(args, dim, worker_id, restart, default_power, early_exit):
+def _starting_point(args, dim, restart):
     """Return a power and a starting point in the optimizer's coordinates."""
-    power, base, noise = default_power, args.startPoint, 0.0
+    base, noise = args.startPoint, 0.0
     if args.use_large:
-        # Keep the first worker deterministic, then diversify powers and starts.
-        power = (3, 3, 1, 3, 3, 5)[worker_id % 6]
-        if worker_id or restart:
-            base = _LARGE_STARTS[(worker_id + restart) % len(_LARGE_STARTS)]
-        if restart or worker_id >= len(_LARGE_STARTS):
+        # Keep the first pass over _LARGE_STARTS deterministic, then add noise.
+        power = _LARGE_POWERS[restart % len(_LARGE_POWERS)]
+        if restart:
+            base = _LARGE_STARTS[restart % len(_LARGE_STARTS)]
+        if restart >= len(_LARGE_STARTS):
             noise = 0.05
-    elif random.random() < 0.2:
-        noise = 0.5
-    elif restart and early_exit:
-        noise = 0.1
+    else:
+        power = _DEFAULT_POWERS[restart % len(_DEFAULT_POWERS)]
+        if restart >= len(_DEFAULT_POWERS):
+            noise = 0.5 if random.random() < 0.2 else 0.1
 
     start = np.full(dim, base, dtype=np.float64)
     if noise:
@@ -75,39 +72,28 @@ def _starting_point(args, dim, worker_id, restart, default_power, early_exit):
 class Search:
     """Track the best ULP score across restarts, independently of each stage's seed."""
 
-    def __init__(self, problem, args, stop_event):
+    def __init__(self, problem, args):
         self.problem = problem
         self.args = args
-        self.stop_event = stop_event
         self.method = noop_min if args.method == 'noop_min' else args.method
         self.gate = args.round1_threshold
         if problem.can_refine:
             self.gate = max(self.gate, 1e-6)
-        self.callback = BasinHoppingCallback(stop_event)
-        self.square_callback = BasinHoppingCallback(stop_event, self.gate)
+        self.callback = BasinHoppingCallback()
+        self.square_callback = BasinHoppingCallback(self.gate)
         self.best_x = np.zeros(problem.dim)
         self.best_ulp = float('inf')
-        self.early_exit = False
         self.reached_neighbors = False
 
-    def run(self, worker_id, default_power):
+    def run(self):
         try:
             for restart in range(self.args.nStartOver):
-                self._check_stop()
                 np.random.seed()
-                power, start = _starting_point(
-                    self.args, self.problem.dim, worker_id, restart, default_power, self.early_exit
-                )
+                power, start = _starting_point(self.args, self.problem.dim, restart)
                 self._restart(power, start, restart / self.args.nStartOver)
         except _ZeroFound as solution:
             return solution.x, 0.0
-        except _StopRequested:
-            pass
         return self.best_x, self.best_ulp
-
-    def _check_stop(self):
-        if self.stop_event.is_set():
-            raise _StopRequested()
 
     def _record(self, x, ulp, stage=None, square_loss=None):
         if ulp == 0:
@@ -130,7 +116,7 @@ class Search:
             return
 
         self.reached_neighbors = True
-        if self.problem.can_refine and not self.stop_event.is_set():
+        if self.problem.can_refine:
             x = self._refine_and_snap(x, ulp, power)
         self._hop_neighbors(x, loss)
 
@@ -139,9 +125,7 @@ class Search:
         args = self.args
         objective = self.problem.square_objective(power)
         result = op.minimize(objective, start, method=self.method)
-        needs_hopping = result.fun >= self.gate and args.niter > 0
-        self.early_exit = not needs_hopping
-        if needs_hopping:
+        if result.fun >= self.gate and args.niter > 0:
             result = op.basinhopping(
                 objective, np.atleast_1d(result.x), niter=args.niter,
                 stepsize=1 if large_step else args.stepSize,
@@ -185,7 +169,6 @@ class Search:
     def _hop_neighbors(self, center, loss):
         if self.args.showTime:
             print("[stagesat] round 3")
-        self._check_stop()
         objective = self.problem.neighborhood(center)
         result = op.basinhopping(
             objective, np.zeros(self.problem.dim), niter=self.args.round3_niter,
