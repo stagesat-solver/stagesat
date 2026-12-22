@@ -36,8 +36,6 @@ importlib.reload(foo_ulp)
 sys.path.insert(0, os.path.join(os.getcwd(), "build/R_square"))
 import foo_square
 importlib.reload(foo_square)
-import foo_square_large
-importlib.reload(foo_square_large)
 
 
 class _ZeroFound(Exception):
@@ -436,18 +434,20 @@ cdef cnp.ndarray _log_space_gauss_newton(
         int dim,
         int m,
         stop_event,
-        int max_iters=10):
+        int max_iters=150):
     """
-    Stage 1.5 coupled-valley refinement via Gauss-Newton in multiplicative
-    (log) coordinates on the continuous double-precision residual vector.
+    Stage 1.5 coupled-valley refinement via row-equilibrated SVD
+    Levenberg-Marquardt with chord-Newton reuse in multiplicative (log) space.
     """
     cdef cnp.ndarray[cnp.float64_t, ndim=1] xs0 = np.ascontiguousarray(xs0_in, dtype=np.float64).ravel()
     cdef cnp.ndarray[cnp.uint8_t, ndim=1] nz = (np.abs(xs0) > 1e-30).astype(np.uint8)
     cdef cnp.ndarray[cnp.float64_t, ndim=1] z = np.zeros(dim, dtype=np.float64)
-    cdef cnp.ndarray[cnp.float64_t, ndim=1] z_new = np.empty(dim, dtype=np.float64)
+    cdef cnp.ndarray[cnp.float64_t, ndim=1] z_cur = np.empty(dim, dtype=np.float64)
+    cdef cnp.ndarray[cnp.float64_t, ndim=1] z_try = np.empty(dim, dtype=np.float64)
     cdef cnp.ndarray[cnp.float64_t, ndim=1] x_cur = np.empty(dim, dtype=np.float64)
     cdef cnp.ndarray[cnp.float64_t, ndim=1] r = np.empty(m, dtype=np.float64)
     cdef cnp.ndarray[cnp.float64_t, ndim=1] r_new = np.empty(m, dtype=np.float64)
+    cdef cnp.ndarray[cnp.float64_t, ndim=1] r_try = np.empty(m, dtype=np.float64)
     cdef cnp.ndarray[cnp.float64_t, ndim=1] r_pert = np.empty(m, dtype=np.float64)
     cdef cnp.ndarray[cnp.float64_t, ndim=2] J = np.empty((m, dim), dtype=np.float64)
 
@@ -456,6 +456,7 @@ cdef cnp.ndarray _log_space_gauss_newton(
     cdef double* x_ptr = <double*>x_cur.data
     cdef double* r_ptr = <double*>r.data
     cdef double* r_new_ptr = <double*>r_new.data
+    cdef double* r_try_ptr = <double*>r_try.data
     cdef double* r_pert_ptr = <double*>r_pert.data
     cdef double* J_ptr = <double*>J.data
 
@@ -465,8 +466,9 @@ cdef cnp.ndarray _log_space_gauss_newton(
     if not np.all(np.isfinite(r)):
         return xs0
 
-    cdef int it, ls
-    cdef double cur_merit, new_merit, max_s, alpha, uval
+    cdef int it, ls, c_it
+    cdef double cur_merit, new_merit, try_merit, max_s, uval, smax, mu
+    cdef double lam = 1e-6
     cdef bint accepted
 
     for it in range(max_iters):
@@ -484,39 +486,72 @@ cdef cnp.ndarray _log_space_gauss_newton(
         active = (row_norms > 1e-30) | (np.abs(r) > 0.0)
         if not np.any(active):
             break
-        Js = J[active]
-        rs = r[active]
-        cur_merit = 0.5 * float(np.dot(rs, rs))
+        cur_merit = 0.5 * float(np.dot(r, r))
         if not isfinite(cur_merit) or cur_merit < 1e-30:
             break
 
+        rn = np.where(row_norms[active] > 1e-30, row_norms[active], 1.0)
+        Jn = J[active] / rn[:, None]
         try:
-            dz, _, _, _ = la.lstsq(Js, -rs, cond=1e-12, lapack_driver='gelsy', check_finite=False)
+            U, s, Vt = la.svd(Jn, full_matrices=False, check_finite=False)
         except Exception:
             break
-        if not np.all(np.isfinite(dz)):
+        if s.size == 0 or not isfinite(s[0]) or s[0] == 0.0:
             break
-
-        max_s = float(np.max(np.abs(dz)))
-        if max_s == 0.0:
-            break
-        alpha = min(1.0, 3.0 / max_s) if max_s > 3.0 else 1.0
+        Utr = -(U.T @ (r[active] / rn))
+        smax = float(s[0])
         accepted = False
-        for ls in range(12):
-            z_new = z + alpha * dz
+        for ls in range(15):
+            mu = lam * smax
+            filt = s / (s * s + mu * mu)
+            dz = Vt.T @ (filt * Utr)
+            if not np.all(np.isfinite(dz)):
+                lam *= 5.0
+                continue
+            max_s = float(np.max(np.abs(dz)))
+            if max_s == 0.0:
+                break
+            if max_s > 3.0:
+                dz = dz * (3.0 / max_s)
+            z_cur = np.ascontiguousarray(z + dz, dtype=np.float64)
             with nogil:
-                _z_to_x_c(x0_ptr, nz_ptr, <const double*>z_new.data, x_ptr, dim)
+                _z_to_x_c(x0_ptr, nz_ptr, <const double*>z_cur.data, x_ptr, dim)
                 r_vec_fn(x_ptr, r_new_ptr)
-            rs_new = r_new[active]
-            new_merit = 0.5 * float(np.dot(rs_new, rs_new))
+            new_merit = 0.5 * float(np.dot(r_new, r_new))
+            if isfinite(new_merit):
+                for c_it in range(10):
+                    dz2 = Vt.T @ (filt * (U.T @ (-r_new[active] / rn)))
+                    if not np.all(np.isfinite(dz2)):
+                        break
+                    max_s = float(np.max(np.abs(dz2)))
+                    if max_s == 0.0:
+                        break
+                    if max_s > 3.0:
+                        dz2 = dz2 * (3.0 / max_s)
+                    z_try = np.ascontiguousarray(z_cur + dz2, dtype=np.float64)
+                    with nogil:
+                        _z_to_x_c(x0_ptr, nz_ptr, <const double*>z_try.data, x_ptr, dim)
+                        r_vec_fn(x_ptr, r_try_ptr)
+                    try_merit = 0.5 * float(np.dot(r_try, r_try))
+                    if isfinite(try_merit) and try_merit < new_merit:
+                        z_cur = z_try
+                        r_new, r_try = r_try, r_new
+                        r_new_ptr = <double*>r_new.data
+                        r_try_ptr = <double*>r_try.data
+                        new_merit = try_merit
+                    else:
+                        break
             if isfinite(new_merit) and new_merit < cur_merit:
-                z = z_new
+                z = z_cur
                 r, r_new = r_new, r
                 r_ptr = <double*>r.data
                 r_new_ptr = <double*>r_new.data
+                lam = max(1e-13, lam * 0.3)
                 accepted = True
                 break
-            alpha *= 0.5
+            lam *= 3.0
+            if lam > 1e4:
+                break
 
         if not accepted:
             break
@@ -527,6 +562,9 @@ cdef cnp.ndarray _log_space_gauss_newton(
                 uval = ulp_fn(x_ptr)
             if uval == 0.0:
                 raise _ZeroFound(x_cur.copy())
+
+        if (cur_merit - new_merit) < 1e-6 * cur_merit:
+            break
 
     with nogil:
         _z_to_x_c(x0_ptr, nz_ptr, <const double*>z.data, x_ptr, dim)
@@ -555,16 +593,17 @@ def mcmc(args, int i, stop_event, int worker_id=0):
     cdef bint r3_triggered = False
     cdef bint prev_r1_early_exit = False
 
-    cdef R_c_fn R_sq_fn = _get_R_c_fn(foo_square_large if args.use_large else foo_square)
+    cdef R_c_fn R_sq_fn = _get_R_c_fn(foo_square)
     cdef R_c_fn R_ulp_fn = _get_R_c_fn(foo_ulp)
     cdef R_vec_c_fn R_vec_fn = _get_R_vec_c_fn(foo_square)
     cdef int n_res = getattr(foo_square, "n_res", 0)
 
-    callback = BasinHoppingCallback(stop_event)
-    r1_callback = BasinHoppingCallback(stop_event, args.round1_threshold)
     cdef int round_num, i_eff, p_snap
     cdef cnp.ndarray sp, sp2, sp3, X_star, x_gn, x_snap, x_snap_init, x_r3
-    cdef double R_star, rec, cur_ulp, u_snap, u_r3
+    cdef double R_star, rec, cur_ulp, u_snap, u_r3, r1_gate
+    r1_gate = max(args.round1_threshold, 1e-6) if (R_vec_fn != NULL and n_res > 0 and dim >= 2) else args.round1_threshold
+    callback = BasinHoppingCallback(stop_event)
+    r1_callback = BasinHoppingCallback(stop_event, r1_gate)
     cdef double noise_range, sp_base
     cdef dict _minimizer_kwargs
     cdef _ScaledObj r1_obj, r2_obj, snap_obj
@@ -609,9 +648,9 @@ def mcmc(args, int i, stop_event, int worker_id=0):
             r1_obj = _ScaledObj(dim, i_eff + 1, stop_event, True)
             r1_obj.set_fns(R_sq_fn, R_ulp_fn)
 
-            # Run initial local minimization directly so we stop immediately if < round1_threshold
+            # Run initial local minimization directly so we stop immediately if < r1_gate
             res = op.minimize(r1_obj, sp, **_minimizer_kwargs)
-            if res.fun >= args.round1_threshold and args.niter > 0:
+            if res.fun >= r1_gate and args.niter > 0:
                 prev_r1_early_exit = False
                 res = op.basinhopping(
                     r1_obj,
@@ -638,7 +677,7 @@ def mcmc(args, int i, stop_event, int worker_id=0):
                 break
 
             # Skip if result is too poor
-            if res.fun >= args.round1_threshold:
+            if res.fun >= r1_gate:
                 force_proceed = (round_num / args.nStartOver) > args.round1_force and not r3_triggered
                 if not force_proceed:
                     continue
@@ -711,7 +750,7 @@ def mcmc(args, int i, stop_event, int worker_id=0):
             #            followed by exact Stage 1 snap + quick Stage 3
             ####################################################################
             if R_vec_fn != NULL and n_res > 0 and dim >= 2 and not stop_event.is_set():
-                x_gn = _log_space_gauss_newton(X_star, R_vec_fn, R_ulp_fn, dim, n_res, stop_event, 10)
+                x_gn = _log_space_gauss_newton(X_star, R_vec_fn, R_ulp_fn, dim, n_res, stop_event, 150)
                 p_snap = (i_eff + 1) if ((i_eff + 1) % 2 == 1) else 1
                 x_snap_init = _inv_scale_odd(x_gn, p_snap)
                 snap_obj = _ScaledObj(dim, p_snap, stop_event, True)

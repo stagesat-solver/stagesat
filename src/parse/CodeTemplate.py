@@ -86,7 +86,6 @@ class CodeTemplate:
       return PyFloat_FromDouble(res);
     }
 
-    #ifndef STAGESAT_NO_RES_VEC
     static inline double r_DEQ(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x - y); }
     static inline double r_DLE(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x <= y ? 0.0 : (x - y)); }
     static inline double r_DLT(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x < y ? 0.0 : (x - y) + 1.0); }
@@ -125,15 +124,12 @@ class CodeTemplate:
       PyBuffer_Release(&ov);
       Py_RETURN_NONE;
     }
-    #endif
 
     static PyMethodDef methods[] = {
       {"R", R, METH_VARARGS, NULL},
       {"R_buf", R_buf, METH_O, NULL},
       {"R_pow_buf", R_pow_buf, METH_VARARGS, NULL},
-    #ifndef STAGESAT_NO_RES_VEC
       {"R_vec", R_vec, METH_VARARGS, NULL},
-    #endif
       {NULL, NULL, 0, NULL}
     };
 
@@ -162,12 +158,8 @@ class CodeTemplate:
 
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
       PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
-    #ifndef STAGESAT_NO_RES_VEC
       PyModule_AddIntConstant(module, "n_res", %(n_res)s);
       PyModule_AddObject(module, "R_vec_c_capsule", PyCapsule_New((void*)eval_res_relax, "R_vec_c", NULL));
-    #else
-      PyModule_AddIntConstant(module, "n_res", 0);
-    #endif
       return module;
     }
 

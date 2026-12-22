@@ -44,7 +44,7 @@ build/foo.c: $(IN)  STAGESAT_IN.txt
 	@mkdir -p build
 	python stagesat_gen.py $<  > $@
 
-compile_square: build/R_square/foo_square.so build/R_square/foo_square_large.so
+compile_square: build/R_square/foo_square.so
 build/foo_square.c: $(IN)
 	@echo "[stagesat] .smt2 -> build/foo_square.c (square mode)"
 	@mkdir -p build
@@ -56,16 +56,6 @@ build/R_square/foo_square.so: include/R_square/stagesat.h build/foo_square.c
 		-DPyInit_foo=PyInit_foo_square \
 		-DMODULE_NAME=\"foo_square\" \
 		-fbracket-depth=3000 -frounding-math
-build/R_square/foo_square_large.so: include/R_square/stagesat_large.h build/foo_square.c
-	@echo [stagesat]Compiling foo_square_large.so with stagesat_large.h
-	@mkdir -p build/R_square
-	@sed 's/#include "stagesat\.h"/#include "stagesat_large.h"/' build/foo_square.c > build/foo_square_large_tmp.c
-	@clang -O3 -fPIC build/foo_square_large_tmp.c $(DLIBFLAG) -o $@ $(PYTHONINC) -I include/R_square $(PYTHONLIB) \
-		-DPyInit_foo=PyInit_foo_square_large \
-		-DMODULE_NAME=\"foo_square_large\" \
-		-DSTAGESAT_NO_RES_VEC \
-		-fbracket-depth=3000 -frounding-math
-	@rm -f build/foo_square_large_tmp.c
 
 compile_ulp: build/R_ulp/foo_ulp.so
 build/R_ulp/foo_ulp.so: include/R_ulp/stagesat.h $(IN)
