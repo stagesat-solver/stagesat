@@ -187,7 +187,11 @@ class CodeGenerator:
             x_body = rm_preamble + '\n  ' + x_body
         x_dim = len(symbolTable)
         x_expr = "final_objective" if linear_eq_constraints else verification.var_name(expr_z3)
+        anchors = self.ulp_transform.anchors
+        fixed = [(i, anchors[v]) for i, v in enumerate(symbolTable) if v in anchors]
         code = self.template.get_template_ulp() % {
+            "anchor_format": "id" * len(fixed),
+            "anchor_args": "".join(f", {i}, {value}" for i, value in fixed),
             "ulp_projection": d_code,
             "ulp_f32_projection": f_code,
             "array_loads": "\n      ".join(array_loads),

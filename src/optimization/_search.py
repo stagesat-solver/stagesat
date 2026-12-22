@@ -30,9 +30,13 @@ def noop_min(fun, x0, args, **options):
     return op.OptimizeResult(x=x0, fun=fun(x0), success=True, nfev=1)
 
 
-def _scaled_point(result, power):
+def _scaled_point(result, power, anchors):
     """Map SciPy's optimizer coordinates back to a one-dimensional assignment."""
-    return np.atleast_1d(result.x) ** power
+    x = np.atleast_1d(result.x) ** power
+    # Squared errors can underflow far from the exact ULP targets.
+    for index, value in anchors.items():
+        x[index] = value
+    return x
 
 
 def _inverse_scale(x, power):
@@ -115,27 +119,22 @@ class Search:
 
     def _restart(self, power, start, progress):
         args = self.args
-        # Decide before round 1, using only the results of earlier restarts.
-        retry_ulp = progress >= args.round2_activate and self.best_ulp > args.round2_threshold
-        x, loss = self._continuous_search(start, power, retry_ulp)
+        # Keep the larger round 1 steps for late restarts with poor ULP scores.
+        large_step = progress >= args.round2_activate and self.best_ulp > args.round2_threshold
+        x, loss = self._continuous_search(start, power, large_step)
         ulp = self.problem.ulp(x)
         self._record(x, ulp)
 
         force = progress > args.round1_force and not self.reached_neighbors
         if loss >= self.gate and not force:
             return
-        if retry_ulp:
-            x, ulp = self._refine_ulp(x, ulp, power, loss)
 
         self.reached_neighbors = True
-        if ulp <= 1e4 and args.method == 'powell':
-            # This probe can improve the worker's record, but doesn't reseed Newton.
-            self._local_neighbors(x, budget=60)
         if self.problem.can_refine and not self.stop_event.is_set():
             x = self._refine_and_snap(x, ulp, power)
         self._hop_neighbors(x, loss)
 
-    def _continuous_search(self, start, power, retry_ulp):
+    def _continuous_search(self, start, power, large_step):
         """Minimize squared distance, skipping basin hopping near the gate."""
         args = self.args
         objective = self.problem.square_objective(power)
@@ -145,28 +144,12 @@ class Search:
         if needs_hopping:
             result = op.basinhopping(
                 objective, np.atleast_1d(result.x), niter=args.niter,
-                stepsize=1 if retry_ulp else args.stepSize,
+                stepsize=1 if large_step else args.stepSize,
                 minimizer_kwargs=dict(method=self.method), callback=self.square_callback,
             )
         if args.showResult:
             print(f"result (round 1) with i = {power - 1}:\n{result.fun}\n")
-        return _scaled_point(result, power), result.fun
-
-    def _refine_ulp(self, x, ulp, power, loss):
-        """Try a scaled ULP objective when previous restarts made little progress."""
-        if self.args.showTime:
-            print("[stagesat] round 2")
-        self._check_stop()
-        result = op.basinhopping(
-            self.problem.ulp_objective(power), x, niter=self.args.round2_niter,
-            stepsize=self.args.round2_stepsize,
-            minimizer_kwargs=dict(method=self.method), callback=self.callback,
-        )
-        self._check_stop()
-        if result.fun < ulp:
-            x, ulp = _scaled_point(result, power), result.fun
-            self._record(x, ulp, "R2", loss)
-        return x, ulp
+        return _scaled_point(result, power, self.problem.anchors), result.fun
 
     def _refine_and_snap(self, x, ulp, power):
         """Refine coupled variables, then snap back to the square objective."""
@@ -177,7 +160,7 @@ class Search:
             self.problem.square_objective(power), _inverse_scale(refined, power),
             method=self.method,
         )
-        snapped = _scaled_point(result, power)
+        snapped = _scaled_point(result, power, self.problem.anchors)
         snap_ulp = self.problem.ulp(snapped)
         self._record(snapped, snap_ulp)
 

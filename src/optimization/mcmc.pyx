@@ -62,6 +62,7 @@ include "gauss_newton.pxi"
 cdef class _Problem:
     """Bind the generated functions and precision mask once per worker."""
     cdef readonly int dim
+    cdef readonly dict anchors
     cdef readonly bint can_refine
     cdef int n_res
     cdef R_c_fn square_fn, ulp_fn
@@ -72,6 +73,7 @@ cdef class _Problem:
     def __init__(self, stop_event):
         self.stop_event = stop_event
         self.dim = foo_square.dim
+        self.anchors = getattr(foo_ulp, "anchors", {})
         self.square_fn = <R_c_fn>PyCapsule_GetPointer(foo_square.R_c_capsule, "R_c")
         self.ulp_fn = <R_c_fn>PyCapsule_GetPointer(foo_ulp.R_c_capsule, "R_c")
         self.n_res = getattr(foo_square, "n_res", 0)
@@ -96,11 +98,6 @@ cdef class _Problem:
     def square_objective(self, int power):
         cdef _ScaledObj objective = _ScaledObj(power)
         objective.configure(self.dim, self.stop_event, self.square_fn, self.ulp_fn)
-        return objective
-
-    def ulp_objective(self, int power):
-        cdef _ScaledObj objective = _ScaledObj(power)
-        objective.configure(self.dim, self.stop_event, self.ulp_fn, NULL)
         return objective
 
     def neighborhood(self, center):

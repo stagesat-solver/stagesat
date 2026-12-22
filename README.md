@@ -23,7 +23,7 @@ First, compile the Cython extensions:
 make cython
 ```
 
-Note: If you modify `src/optimization/mcmc.pyx`, please rerun this command.
+Run `make cython` again after editing any `.pyx` or `.pxi` file in `src/optimization/`.
 
 **Run a benchmark**
 

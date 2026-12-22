@@ -283,6 +283,7 @@ class CodeTemplate:
         return NULL;
 
       PyModule_AddIntConstant(module, "dim", %(x_dim)s);
+      PyModule_AddObject(module, "anchors", Py_BuildValue("{%(anchor_format)s}"%(anchor_args)s));
       PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
       return module;
     }

@@ -84,6 +84,7 @@ class LinearULPTransform(LinearTransform):
             return (v1, a1, k, v2, -a2, F(0)), "f64"
 
     def build_objective(self, constraints: List[FPRef]):
+        self.anchors = {}
         vars_list, vars_f32_list = [], []
         parsed_f64, parsed_f32 = [], []
         parts, parts_f32 = [], []
@@ -124,6 +125,7 @@ class LinearULPTransform(LinearTransform):
                     c = dsu.anchor[r]
                     for (v, A_v, B_v) in items:
                         target = A_v * c + B_v
+                        self.anchors[v] = float(target)
                         parts.append(f"ulp({v}, {fmt(target)})")
                 else:
                     # express each v as α*rep + β
@@ -149,6 +151,7 @@ class LinearULPTransform(LinearTransform):
                     c = dsu_f32.anchor[r]
                     for (v, A_v, B_v) in items:
                         target = A_v * c + B_v
+                        self.anchors[v] = float(target)
                         parts_f32.append(f"ulp_f32({v}, {fmt(target)})")
                 else:
                     # express each v as α*rep + β
