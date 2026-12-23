@@ -48,7 +48,7 @@ jobs:
       - name: Run SAT benchmark shard
         run: |
           python scripts/ci_sat_check.py \
-            --csv bench_to_test_sat.csv \
+            --csv .github/bench_to_test_sat.csv \
             --timeout "${{ github.event.inputs.timeout_seconds || '1200' }}" \
             --retries 2 \
             --shard "${{ matrix.shard }}" \

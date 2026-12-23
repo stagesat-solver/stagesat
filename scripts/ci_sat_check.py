@@ -74,7 +74,7 @@ def write_summary(summary_path, shard, num_shards, results):
 
 def main():
     parser = argparse.ArgumentParser(description="Verify SAT verdicts for CSV benchmarks.")
-    parser.add_argument("--csv", default="bench_to_test_sat.csv")
+    parser.add_argument("--csv", default=".github/bench_to_test_sat.csv")
     parser.add_argument("--timeout", type=int, default=1200, help="Per-benchmark solve timeout in seconds")
     parser.add_argument("--compile-timeout", type=int, default=300, help="Per-benchmark compile timeout in seconds")
     parser.add_argument("--retries", type=int, default=2, help="Retries on unsat or timeout")
