@@ -341,6 +341,27 @@ class VerifyGenerator():
             result.append(toAppend)
             return verification.var_name(expr_z3)
 
+        if sort_z3 == z3.Z3_OP_FPA_ABS:
+            assert expr_z3.num_args() == 1
+            op1 = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            var = verification.var_name(expr_z3)
+            if expr_type == 'float':
+                result.append(f"float {var} = fabsf((float)({op1}));")
+            else:
+                result.append(f"double {var} = fabs({op1});")
+            return var
+
+        if sort_z3 == z3.Z3_OP_FPA_SQRT:
+            assert expr_z3.num_args() == 2
+            op1 = self._gen(expr_z3.arg(1), symbolTable, cache, result)
+            self._emit_rm(expr_z3.arg(0), result)
+            var = verification.var_name(expr_z3)
+            if expr_type == 'float':
+                result.append(f"float {var} = sqrtf((float)({op1}));")
+            else:
+                result.append(f"double {var} = sqrt({op1});")
+            return var
+
         raise NotImplementedError(
             "Not implemented case 002 for expr_z3  =  %s, kind(%s)" % (expr_z3, expr_z3.decl().kind()))
 

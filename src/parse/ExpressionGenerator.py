@@ -281,6 +281,8 @@ class ExpressionGenerator:
             z3.Z3_OP_FPA_GT: self.handle_comparison,
             z3.Z3_OP_FPA_TO_FP: self.handle_cast,
             z3.Z3_OP_FPA_SUB: self.handle_arithmetic,
+            z3.Z3_OP_FPA_ABS: self.handle_abs,
+            z3.Z3_OP_FPA_SQRT: self.handle_sqrt,
         }
         if sort_z3 in handlers:
             return handlers[sort_z3](expr_z3)
@@ -563,6 +565,15 @@ class ExpressionGenerator:
             op1 = self._gen_relax_recursive(expr_z3.arg(0))
             self.relax_result.append(f"double {var} = -({op1});")
             return var
+        if sort_z3 == z3.Z3_OP_FPA_ABS:
+            op1 = self._gen_relax_recursive(expr_z3.arg(0))
+            self.relax_result.append(f"double {var} = fabs({op1});")
+            return var
+        if sort_z3 == z3.Z3_OP_FPA_SQRT:
+            op1 = self._gen_relax_recursive(expr_z3.arg(1))
+            self._emit_rm(expr_z3.arg(0), relax=True)
+            self.relax_result.append(f"double {var} = sqrt({op1});")
+            return var
         if z3.is_and(expr_z3):
             if not self.relax_inside_or:
                 # Top-level conjunction: each child contributes directly to residual_vars
@@ -727,3 +738,26 @@ class ExpressionGenerator:
         toAppend = f"{expr_type} {verification.var_name(expr_z3)} = - {op1} ;"
         self.result.append(toAppend)
         return verification.var_name(expr_z3)
+
+    def handle_abs(self, expr_z3):
+        """Handle fp.abs operations."""
+        assert expr_z3.num_args() == 1
+        op1 = self._gen_recursive(expr_z3.arg(0))
+        var = verification.var_name(expr_z3)
+        if expr_z3.sort() == z3.FPSort(8, 24):
+            self.result.append(f"float {var} = fabsf((float)({op1}));")
+        else:
+            self.result.append(f"double {var} = fabs({op1});")
+        return var
+
+    def handle_sqrt(self, expr_z3):
+        """Handle fp.sqrt operations."""
+        assert expr_z3.num_args() == 2
+        op1 = self._gen_recursive(expr_z3.arg(1))
+        self._emit_rm(expr_z3.arg(0))
+        var = verification.var_name(expr_z3)
+        if expr_z3.sort() == z3.FPSort(8, 24):
+            self.result.append(f"float {var} = sqrtf((float)({op1}));")
+        else:
+            self.result.append(f"double {var} = sqrt({op1});")
+        return var
