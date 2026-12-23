@@ -84,3 +84,13 @@ def is_finite_linear_const(a):
     if isinstance(a, z3.FPNumRef):
         return not (a.isNaN() or a.isInf() or (a.isZero() and bool(a.sign())))
     return True
+
+UNARY_FP_PRED_MAP = {
+    z3.Z3_OP_FPA_IS_NORMAL:    ("DIS_NORMAL",    "DNIS_NORMAL"),
+    z3.Z3_OP_FPA_IS_SUBNORMAL: ("DIS_SUBNORMAL", "DNIS_SUBNORMAL"),
+    z3.Z3_OP_FPA_IS_ZERO:      ("DIS_ZERO",      "DNIS_ZERO"),
+    z3.Z3_OP_FPA_IS_INF:       ("DIS_INF",       "DNIS_INF"),
+    z3.Z3_OP_FPA_IS_NAN:       ("DIS_NAN",       "DNIS_NAN"),
+    z3.Z3_OP_FPA_IS_POSITIVE:  ("DIS_POS",       "DNIS_POS"),
+    z3.Z3_OP_FPA_IS_NEGATIVE:  ("DIS_NEG",       "DNIS_NEG"),
+}

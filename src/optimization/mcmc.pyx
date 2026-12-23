@@ -69,7 +69,7 @@ cdef class _Problem:
     cdef int n_res
     cdef R_c_fn square_fn, ulp_fn, exact_ulp_fn, verify_fn
     cdef R_vec_c_fn residual_fn
-    cdef cnp.ndarray f32, f64
+    cdef readonly cnp.ndarray f32, f64
 
     def __init__(self):
         self.dim = foo_square.dim
@@ -113,6 +113,24 @@ cdef class _Problem:
         with nogil:
             score = self.verify_fn(<const double*>point.data)
         return score
+
+    def probe(self, candidates):
+        """Evaluate candidates in nogil C: return (zero_hit, None) or (None, ulp_scores)."""
+        cdef cnp.ndarray[cnp.float64_t, ndim=2] mat = np.ascontiguousarray(candidates, dtype=np.float64)
+        cdef Py_ssize_t n = mat.shape[0], i, hit = -1
+        cdef int dim = self.dim
+        cdef const double* data = <const double*>mat.data
+        cdef cnp.ndarray[cnp.float64_t, ndim=1] scores = np.empty(n, dtype=np.float64)
+        cdef double* sdata = <double*>scores.data
+        if mat.shape[1] != dim:
+            raise ValueError(f"Expected {dim} coordinates, got {mat.shape[1]}")
+        with nogil:
+            for i in range(n):
+                if self.verify_fn(data + i * dim) == 0.0:
+                    hit = i
+                    break
+                sdata[i] = self.ulp_fn(data + i * dim)
+        return (mat[hit].copy(), None) if hit >= 0 else (None, scores)
 
     def square_objective(self, int power):
         cdef _ScaledObj objective = _ScaledObj(power)

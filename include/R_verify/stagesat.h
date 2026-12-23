@@ -119,5 +119,22 @@ double MAX(double a, double b) {
   return (((a) > (b)) ? (a) : (b));
 }
 
+#define _STAGESAT_UNARY_PRED(SUF, T) \
+static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : 1.0; } \
+static inline double DNIS_NORMAL##SUF(T x)   { return fpclassify(x) == FP_NORMAL ? 1.0 : 0.0; } \
+static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : 1.0; } \
+static inline double DNIS_SUBNORMAL##SUF(T x){ return fpclassify(x) == FP_SUBNORMAL ? 1.0 : 0.0; } \
+static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : 1.0; } \
+static inline double DNIS_ZERO##SUF(T x)     { return fpclassify(x) == FP_ZERO ? 1.0 : 0.0; } \
+static inline double DIS_INF##SUF(T x)       { return isinf(x) ? 0.0 : 1.0; } \
+static inline double DNIS_INF##SUF(T x)      { return isinf(x) ? 1.0 : 0.0; } \
+static inline double DIS_NAN##SUF(T x)       { return isnan(x) ? 0.0 : 1.0; } \
+static inline double DNIS_NAN##SUF(T x)      { return isnan(x) ? 1.0 : 0.0; } \
+static inline double DIS_POS##SUF(T x)       { return (!isnan(x) && !signbit(x)) ? 0.0 : 1.0; } \
+static inline double DNIS_POS##SUF(T x)      { return (!isnan(x) && !signbit(x)) ? 1.0 : 0.0; } \
+static inline double DIS_NEG##SUF(T x)       { return (!isnan(x) && signbit(x)) ? 0.0 : 1.0; } \
+static inline double DNIS_NEG##SUF(T x)      { return (!isnan(x) && signbit(x)) ? 1.0 : 0.0; }
+_STAGESAT_UNARY_PRED(, double)
+_STAGESAT_UNARY_PRED(_f32, float)
 
 #endif

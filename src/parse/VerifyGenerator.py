@@ -301,6 +301,14 @@ class VerifyGenerator():
                 toAppend = "double %s = %s;" % (verification.var_name(expr_z3), result_var)
                 result.append(toAppend)
                 return verification.var_name(expr_z3)
+            if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
+                op1 = self._gen(inner.arg(0), symbolTable, cache, result)
+                op_type = self._get_operand_type(inner.arg(0), symbolTable, cache)
+                base_func = z3_util.UNARY_FP_PRED_MAP[inner.decl().kind()][1]
+                func = f"{base_func}_f32" if op_type == Sort.Float32 else base_func
+                var = verification.var_name(expr_z3)
+                result.append(f"double {var} = {func}({op1});")
+                return var
             if not (inner.num_args() == 2):
                 warnings.warn(f"WARNING!!! arg(0) num_args != 2: {inner}")
             op1 = self._gen(inner.arg(0), symbolTable, cache, result)
@@ -360,6 +368,16 @@ class VerifyGenerator():
                 result.append(f"float {var} = sqrtf((float)({op1}));")
             else:
                 result.append(f"double {var} = sqrt({op1});")
+            return var
+
+        if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
+            assert expr_z3.num_args() == 1
+            op1 = self._gen(expr_z3.arg(0), symbolTable, cache, result)
+            op_type = self._get_operand_type(expr_z3.arg(0), symbolTable, cache)
+            base_func = z3_util.UNARY_FP_PRED_MAP[sort_z3][0]
+            func = f"{base_func}_f32" if op_type == Sort.Float32 else base_func
+            var = verification.var_name(expr_z3)
+            result.append(f"double {var} = {func}({op1});")
             return var
 
         raise NotImplementedError(

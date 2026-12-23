@@ -3,6 +3,7 @@
 //MUST BE NEAGATIVE!!
 #define EPSILON 0
 #include <math.h>
+#include <float.h>
 #include <limits.h>
 #include <stdint.h>
 #include <inttypes.h>
@@ -121,5 +122,23 @@ double  BOR(double x, double y){return x * y;}
 float TR32(double x){
   return (float)x;
 }
+
+#define _STAGESAT_UNARY_PRED(SUF, T, LOGMAX, TINY) \
+static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : 1.0; } \
+static inline double DNIS_NORMAL##SUF(T x)   { return fpclassify(x) == FP_NORMAL ? 1.0 : 0.0; } \
+static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : 1.0; } \
+static inline double DNIS_SUBNORMAL##SUF(T x){ return fpclassify(x) == FP_SUBNORMAL ? 1.0 : 0.0; } \
+static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) : 1.0); } \
+static inline double DNIS_ZERO##SUF(T x)     { return fpclassify(x) == FP_ZERO ? 1.0 : 0.0; } \
+static inline double DIS_INF##SUF(T x)       { return isinf(x) ? 0.0 : (isnan(x) ? 1.0 : fmax((LOGMAX) - log2(fmax(fabs((double)x), (TINY))), 1.0)); } \
+static inline double DNIS_INF##SUF(T x)      { return isinf(x) ? 1.0 : 0.0; } \
+static inline double DIS_NAN##SUF(T x)       { return isnan(x) ? 0.0 : 1.0; } \
+static inline double DNIS_NAN##SUF(T x)      { return isnan(x) ? 1.0 : 0.0; } \
+static inline double DIS_POS##SUF(T x)       { return (!isnan(x) && !signbit(x)) ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0); } \
+static inline double DNIS_POS##SUF(T x)      { return (!isnan(x) && !signbit(x)) ? (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0) : 0.0; } \
+static inline double DIS_NEG##SUF(T x)       { return (!isnan(x) && signbit(x)) ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0); } \
+static inline double DNIS_NEG##SUF(T x)      { return (!isnan(x) && signbit(x)) ? (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0) : 0.0; }
+_STAGESAT_UNARY_PRED(, double, 1025.0, 1e-323)
+_STAGESAT_UNARY_PRED(_f32, float, 129.0, 1e-45)
 #endif
 

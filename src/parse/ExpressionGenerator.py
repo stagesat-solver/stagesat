@@ -286,6 +286,8 @@ class ExpressionGenerator:
         }
         if sort_z3 in handlers:
             return handlers[sort_z3](expr_z3)
+        if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
+            return self.handle_unary_pred(expr_z3)
         if z3_util.is_eq(expr_z3):
             return self.handle_equality(expr_z3)
         if z3_util.is_fpMul(expr_z3):
@@ -574,6 +576,12 @@ class ExpressionGenerator:
             self._emit_rm(expr_z3.arg(0), relax=True)
             self.relax_result.append(f"double {var} = sqrt({op1});")
             return var
+        if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
+            op1 = self._gen_relax_recursive(expr_z3.arg(0))
+            base_func = z3_util.UNARY_FP_PRED_MAP[sort_z3][0]
+            self.relax_result.append(f"double {var} = r_{base_func}({op1});")
+            self._record_residual(var)
+            return var
         if z3.is_and(expr_z3):
             if not self.relax_inside_or:
                 # Top-level conjunction: each child contributes directly to residual_vars
@@ -616,6 +624,12 @@ class ExpressionGenerator:
                 result_var = self._gen_relax_recursive(inner.arg(0))
                 if self.relax_inside_or:
                     self.relax_result.append(f"double {var} = {result_var};")
+                return var
+            if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
+                op1 = self._gen_relax_recursive(inner.arg(0))
+                base_func = z3_util.UNARY_FP_PRED_MAP[inner.decl().kind()][1]
+                self.relax_result.append(f"double {var} = r_{base_func}({op1});")
+                self._record_residual(var)
                 return var
             op1 = self._gen_relax_recursive(inner.arg(0))
             op2 = self._gen_relax_recursive(inner.arg(1))
@@ -694,6 +708,8 @@ class ExpressionGenerator:
             toAppend = f"double {verification.var_name(expr_z3)} = {result_var};"
             self.result.append(toAppend)
             return verification.var_name(expr_z3)
+        if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
+            return self.handle_unary_pred(expr_z3, inner=inner)
         if inner.num_args() != 2:
             warnings.warn(f"WARNING!!! arg(0) num_args != 2: {inner}")
         op1 = self._gen_recursive(inner.arg(0))
@@ -760,4 +776,18 @@ class ExpressionGenerator:
             self.result.append(f"float {var} = sqrtf((float)({op1}));")
         else:
             self.result.append(f"double {var} = sqrt({op1});")
+        return var
+
+    def handle_unary_pred(self, expr_z3, inner=None):
+        """Handle unary FP classification predicates (and their negations)."""
+        pred = inner if inner is not None else expr_z3
+        assert pred.num_args() == 1
+        op1 = self._gen_recursive(pred.arg(0))
+        op_type = self.get_operand_type(pred.arg(0), self.symbolTable, self.cache)
+        base_func = z3_util.UNARY_FP_PRED_MAP[pred.decl().kind()][1 if inner is not None else 0]
+        func = f"{base_func}_f32" if op_type == Sort.Float32 else base_func
+        var = verification.var_name(expr_z3)
+        self.result.append(f"double {var} = {func}({op1});")
+        if not self.inside_or:
+            self.other_constraints.append((expr_z3.get_id(), var))
         return var

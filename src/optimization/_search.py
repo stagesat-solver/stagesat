@@ -47,6 +47,61 @@ _DEFAULT_POWERS = (1, 3, 5, 2, 7, 9, 11, 13)
 _LARGE_POWERS = (3, 3, 1, 3, 3, 5)
 _LARGE_STARTS = (0.8, 0.88, 0.90, 1.0, 0.75, 0.85, 0.70, 0.95, 0.60, 0.50)
 
+_F32_BANK = np.array([
+    0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff,
+    0x00800000, 0x80800000, 0x00800001, 0x80800001, 0x00ffffff, 0x80ffffff,
+    0x3f800000, 0xbf800000, 0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000,
+    0x7fc00000,
+], dtype=np.uint32).view(np.float32).astype(np.float64)
+
+_F64_BANK = np.array([
+    0x0000000000000000, 0x8000000000000000, 0x0000000000000001, 0x8000000000000001,
+    0x000fffffffffffff, 0x800fffffffffffff, 0x0010000000000000, 0x8010000000000000,
+    0x0010000000000001, 0x8010000000000001, 0x001fffffffffffff, 0x801fffffffffffff,
+    0x3ff0000000000000, 0xbff0000000000000, 0x7fefffffffffffff, 0xffefffffffffffff,
+    0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000,
+], dtype=np.uint64).view(np.float64)
+
+
+def _sample_fp_bits(rng, n_uni, n_edge, width, is_f32):
+    if width == 0:
+        return np.empty((n_uni + n_edge, 0), dtype=np.float64)
+    if is_f32:
+        uni = rng.integers(0, 0xffffffff, size=(n_uni, width), endpoint=True, dtype=np.uint32)
+        u2 = rng.integers(0, 0xffffffff, size=(n_edge, width), endpoint=True, dtype=np.uint32)
+        sgn = rng.integers(0, 2, size=(n_edge, width), dtype=np.uint32) << 31
+        exp = rng.choice(np.array([0, 1, 2, 253, 254], dtype=np.uint32), size=(n_edge, width)) << 23
+        man = rng.integers(0, 1 << 23, size=(n_edge, width), dtype=np.uint32)
+        mixed = np.where(rng.random((n_edge, width)) < 0.5, sgn | exp | man, u2)
+        return np.vstack([uni, mixed]).view(np.float32).astype(np.float64)
+    uni = rng.integers(0, 0xffffffffffffffff, size=(n_uni, width), endpoint=True, dtype=np.uint64)
+    u2 = rng.integers(0, 0xffffffffffffffff, size=(n_edge, width), endpoint=True, dtype=np.uint64)
+    sgn = rng.integers(0, 2, size=(n_edge, width), dtype=np.uint64) << np.uint64(63)
+    exp = rng.choice(np.array([0, 1, 2, 2045, 2046], dtype=np.uint64), size=(n_edge, width)) << np.uint64(52)
+    man = rng.integers(0, 1 << 52, size=(n_edge, width), dtype=np.uint64)
+    mixed = np.where(rng.random((n_edge, width)) < 0.5, sgn | exp | man, u2)
+    return np.vstack([uni, mixed]).view(np.float64)
+
+
+def _probe_candidates(dim, f32, f64, anchors):
+    """Build boundary, bit-uniform, and mixed boundary-exponent IEEE-754 probe points."""
+    rng = np.random.default_rng(0)
+    n_bank = len(_F32_BANK)
+    n_mix = 256
+    n_uni = max(256, min(1024, 50000 // max(1, dim)))
+    n_edge = n_uni // 2
+    total = n_bank + n_mix + n_uni + n_edge
+    out = np.empty((total, dim), dtype=np.float64)
+    for cols, bank, is_f32 in ((f32, _F32_BANK, True), (f64, _F64_BANK, False)):
+        if len(cols) == 0:
+            continue
+        out[:n_bank, cols] = bank[:, None]
+        out[n_bank:n_bank + n_mix, cols] = bank[rng.integers(0, n_bank, size=(n_mix, len(cols)))]
+        out[n_bank + n_mix:, cols] = _sample_fp_bits(rng, n_uni, n_edge, len(cols), is_f32)
+    for idx, val in anchors.items():
+        out[:, idx] = val
+    return out, n_bank + n_mix
+
 
 def _starting_point(args, dim, restart):
     """Return a power and a starting point in the optimizer's coordinates."""
@@ -86,7 +141,20 @@ class Search:
         self.reached_neighbors = False
 
     def run(self):
+        cands, bit_start = _probe_candidates(
+            self.problem.dim, self.problem.f32, self.problem.f64, self.problem.anchors)
+        hit, scores = self.problem.probe(cands)
+        if hit is not None:
+            return hit, 0.0
         try:
+            if self.problem.dim <= 32:
+                bit_cands, bit_scores = cands[bit_start:], scores[bit_start:]
+                finite_mask = np.isfinite(bit_scores) & np.all(np.isfinite(bit_cands), axis=1)
+                f_idx = np.flatnonzero(finite_mask)
+                if len(f_idx):
+                    top = f_idx[np.argsort(bit_scores[f_idx])[:6]]
+                    for idx in top:
+                        self._local_neighbors(bit_cands[idx], budget=40)
             for restart in range(self.args.nStartOver):
                 np.random.seed()
                 power, start = _starting_point(self.args, self.problem.dim, restart)
