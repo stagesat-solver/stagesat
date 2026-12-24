@@ -17,7 +17,7 @@ xcode-select --install
 Install StageSAT from PyPI and test the installation:
 
 ```bash
-python -m pip install stagesat==0.3.0
+python -m pip install stagesat==0.3.1
 
 # For verdict and time
 stagesat /path/to/input.smt2 --bench --time
@@ -25,6 +25,12 @@ stagesat /path/to/input.smt2 --bench --time
 # Only for verdict
 stagesat /path/to/input.smt2 --bench
 ```
+
+## Results
+
+We evaluated StageSAT on the SMT-COMP'26 non-incremental `QF_FP` benchmark suite, covering all 20,590 satisfiable (`SAT`) benchmarks. StageSAT successfully returned `SAT` for 20,586 benchmarks (99.98%), while the remaining 4 were unsupported because they involve `Bool` variables.
+
+The full experimental results are recorded in `Benchmarks/ref/qf_fp_smtcomp2026_stagesat.csv`.
 
 ## Build from source code (Dependencies)
 
@@ -98,9 +104,4 @@ git clone --recurse-submodules https://github.com/stagesat-solver/stagesat.git
 |       [Z3](https://github.com/Z3Prover/z3)       | [v4.8.12](https://github.com/Z3Prover/z3/releases/tag/z3-4.8.12) |
 |       [MathSAT](https://mathsat.fbk.eu/)       | [v5.6.12](https://mathsat.fbk.eu/downloadall.html) |
 
-## Results
-
-We evaluated StageSAT on the SMT-COMP'26 non-incremental `QF_FP` benchmark suite, covering all 20,590 satisfiable (`SAT`) benchmarks. StageSAT successfully returned `SAT` for 20,586 benchmarks (99.98%), while the remaining 4 were unsupported because they involve `Bool` variables.
-
-The full experimental results are recorded in `Benchmarks/ref/qf_fp_smtcomp2026_stagesat.csv`.
 
