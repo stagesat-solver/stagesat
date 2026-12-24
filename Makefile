@@ -58,7 +58,7 @@ build/R_square/foo_square.so: include/R_square/stagesat.h build/foo_square.c
 		-fbracket-depth=3000 -frounding-math
 
 compile_ulp: build/R_ulp/foo_ulp.so
-build/R_ulp/foo_ulp.so: include/R_ulp/stagesat.h $(IN)
+build/R_ulp/foo_ulp.so: include/R_ulp/stagesat.h stagesat_gen.py src/parse/CodeTemplate.py $(IN)
 	@echo "[stagesat] .smt2 -> build/foo_ulp.c (ulp mode)"
 	@mkdir -p build
 	@python stagesat_gen.py $(IN) --ulp > build/foo_ulp.c

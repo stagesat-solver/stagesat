@@ -65,10 +65,11 @@ cdef class _Problem:
     """Bind the generated functions and precision mask."""
     cdef readonly int dim
     cdef readonly dict anchors
+    cdef readonly tuple defined
     cdef readonly bint can_refine, has_linear_proj
     cdef int n_res
     cdef R_c_fn square_fn, ulp_fn, exact_ulp_fn, verify_fn
-    cdef R_vec_c_fn residual_fn
+    cdef R_vec_c_fn residual_fn, project_fn
     cdef readonly cnp.ndarray f32, f64
 
     def __init__(self):
@@ -81,6 +82,9 @@ cdef class _Problem:
         self.exact_ulp_fn = (<R_c_fn>PyCapsule_GetPointer(exact_cap, "R_c")
                              if exact_cap is not None else self.ulp_fn)
         self.verify_fn = <R_c_fn>PyCapsule_GetPointer(foo_verify.R_c_capsule, "R_c")
+        self.defined = getattr(foo_ulp, "defined", ())
+        if self.defined:
+            self.project_fn = <R_vec_c_fn>PyCapsule_GetPointer(foo_ulp.project_c_capsule, "project_c")
         self.n_res = getattr(foo_square, "n_res", 0)
         residuals = getattr(foo_square, "R_vec_c_capsule", None)
         self.can_refine = residuals is not None and self.n_res > 0 and self.dim >= 2
@@ -88,7 +92,8 @@ cdef class _Problem:
             self.residual_fn = <R_vec_c_fn>PyCapsule_GetPointer(residuals, "R_vec_c")
 
         mask = np.load("build/f32_mask.npy")
-        if mask.shape != (self.dim,) or mask.dtype != np.bool_ or foo_ulp.dim != self.dim:
+        if (mask.shape != (self.dim,) or mask.dtype != np.bool_
+                or foo_ulp.dim != self.dim or foo_verify.dim != self.dim):
             raise ValueError("Precision mask and generated objectives must agree on dimension")
         self.f32 = np.flatnonzero(mask).astype(np.int64)
         self.f64 = np.flatnonzero(~mask).astype(np.int64)
@@ -113,6 +118,15 @@ cdef class _Problem:
         with nogil:
             score = self.verify_fn(<const double*>point.data)
         return score
+
+    def project(self, x):
+        """Propagate short chains of equalities, bounding work even for cycles."""
+        cdef cnp.ndarray point = _as_vector(x, self.dim).copy()
+        cdef int k
+        # All right-hand sides are evaluated before any writes in each pass.
+        for k in range(min(4, len(self.defined))):
+            self.project_fn(<const double*>point.data, <double*>point.data)
+        return point
 
     def probe(self, candidates):
         """Evaluate candidates in nogil C: return (zero_hit, None) or (None, ulp_scores)."""

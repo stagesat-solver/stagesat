@@ -45,8 +45,6 @@ def _inverse_scale(x, power):
 
 
 _DEFAULT_POWERS = (1, 3, 5, 2, 7, 9, 11, 13)
-_LARGE_POWERS = (3, 3, 1, 3, 3, 5)
-_LARGE_STARTS = (0.8, 0.88, 0.90, 1.0, 0.75, 0.85, 0.70, 0.95, 0.60, 0.50)
 
 _F32_BANK = np.array([
     0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff,
@@ -122,25 +120,15 @@ def _probe_candidates(dim, f32, f64, anchors):
 
 def _starting_point(args, dim, restart):
     """Return a power and a starting point in the optimizer's coordinates."""
-    base, noise = args.startPoint, 0.0
-    if args.use_large:
-        # Keep the first pass over _LARGE_STARTS deterministic, then add noise.
-        power = _LARGE_POWERS[restart % len(_LARGE_POWERS)]
-        if restart:
-            base = _LARGE_STARTS[restart % len(_LARGE_STARTS)]
-        if restart >= len(_LARGE_STARTS):
-            noise = 0.05
-    else:
-        power = _DEFAULT_POWERS[restart % len(_DEFAULT_POWERS)]
-        if restart >= len(_DEFAULT_POWERS):
-            if restart % 4 == 3:
-                return 1, np.random.uniform(-4.0, 4.0, dim)
-            noise = 0.5 if random.random() < 0.2 else 0.1
+    power = _DEFAULT_POWERS[restart % len(_DEFAULT_POWERS)]
+    if restart >= len(_DEFAULT_POWERS) and restart % 4 == 3:
+        return 1, np.random.uniform(-4.0, 4.0, dim)
 
-    start = np.full(dim, base, dtype=np.float64)
-    if noise:
+    start = np.full(dim, args.startPoint, dtype=np.float64)
+    if restart >= len(_DEFAULT_POWERS):
+        noise = 0.5 if random.random() < 0.2 else 0.1
         start += np.random.uniform(-noise, noise, dim)
-        if not args.use_large and restart % 4 == 1:
+        if restart % 4 == 1:
             if power % 2 == 0:
                 power = 1
             start *= np.random.choice((-1.0, 1.0), dim)
@@ -163,6 +151,7 @@ class Search:
         self.best_ulp = float('inf')
         self.reached_neighbors = False
         self.special_sweeps = 0
+        self.best_projection = float('inf')
 
     def run(self):
         cands, bit_start = _probe_candidates(
@@ -236,6 +225,37 @@ class Search:
                 best_x, best_loss = row, val
         return best_x, best_loss
 
+    def _probe_definitions(self, center):
+        """Vary independent inputs and recompute dependent FP values together."""
+        problem = self.problem
+        if not problem.defined:
+            return
+        point = problem.project(center)
+        if problem.verify(point) == 0:
+            raise _ZeroFound(point)
+        score = problem.exact_ulp(point)
+        # Spend a coordinate sweep only when the projected seed improves.
+        if not score < self.best_projection:
+            return
+        self.best_projection = score
+        fixed = set(problem.defined).union(problem.anchors)
+        free = [i for i in range(problem.dim) if i not in fixed]
+        # Bound the sweep and spread probes across the full coordinate range.
+        if len(free) > 256:
+            free = [free[j] for j in np.linspace(0, len(free) - 1, 256, dtype=int)]
+        for i in free:
+            value = point[i]
+            for trial in (1.0, -1.0, -value, value * 0.5, value * 2.0):
+                candidate = point.copy()
+                candidate[i] = trial
+                candidate = problem.project(candidate)
+                if problem.verify(candidate) == 0:
+                    raise _ZeroFound(candidate)
+                cost = problem.exact_ulp(candidate)
+                if cost < score:
+                    point, score = candidate, cost
+        self._record(point, problem.ulp(point))
+
     def _restart(self, power, start, progress):
         args = self.args
         # Enable large round-1 steps in late restarts regardless of spurious low-ULP basins.
@@ -254,8 +274,10 @@ class Search:
             return
 
         self.reached_neighbors = True
+        self._probe_definitions(x)
         if self.problem.can_refine and np.all(np.isfinite(x)):
             x = self._refine_and_snap(x, ulp, power)
+            self._probe_definitions(x)
         self._hop_neighbors(x, loss)
 
     def _continuous_search(self, start, power, large_step):
@@ -276,6 +298,7 @@ class Search:
     def _refine_and_snap(self, x, ulp, power):
         """Refine coupled variables, then snap back to the square objective."""
         refined = self.problem.gauss_newton(x)
+        self._probe_definitions(refined)
         # An even power cannot represent negative coordinates.
         power = power if power % 2 else 1
         result = op.minimize(

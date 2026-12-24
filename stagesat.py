@@ -93,7 +93,6 @@ def get_parser():
     parser.add_argument('--round2_threshold', help='threshold  for round2', action='store', type=float, default=1e10)
     parser.add_argument('--round2_activate', help='threshold  for round2', action='store', type=float, default=0.7)
     parser.add_argument('--round1_force', help='threshold for further run (regardless of round1)', action='store', type=float, default=0.9)
-    parser.add_argument('--large_dim', help='threshold for large benchmarks', action='store', type=float, default=531)
     parser.add_argument("--round2_niter", help="niter for round2", action='store', type=int, required=False, default=10)
     parser.add_argument("--round3_niter", help="niter for round3", action='store', type=int, required=False, default=10)
     parser.add_argument("--round3_stepsize", help="stepsize for round3", action='store', type=float, required=False,
@@ -162,13 +161,6 @@ def main():
         if args.time:
             print(0)
         sys.exit(0)
-    if len(symbolTable.keys()) == args.large_dim:
-        args.use_large = True
-        args.nStartOver = 150000
-        args.round3_stepsize = 1.0
-        args.startPoint = 0.8
-    else:
-        args.use_large = False
     try:
         names = list(symbolTable.keys())
         types = list(symbolTable.values())

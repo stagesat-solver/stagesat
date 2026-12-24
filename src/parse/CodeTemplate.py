@@ -208,10 +208,14 @@ class CodeTemplate:
       return res;
     }
 
-    static double R_c_impl(const double* __stagesat_x, int __stagesat_exact) {
+    static double R_c_impl(const double* __stagesat_x, int __stagesat_exact, double* __stagesat_next) {
       %(array_loads)s
       %(x_body)s
       %(rm_restore)s
+      if (__stagesat_next) {
+        %(assignments)s
+        return 0.0;
+      }
       if (__stagesat_exact) {
         return %(exact_expr)s;
       }
@@ -221,11 +225,15 @@ class CodeTemplate:
     }
 
     static double R_c(const double* __stagesat_x) {
-      return R_c_impl(__stagesat_x, 0);
+      return R_c_impl(__stagesat_x, 0, NULL);
     }
 
     static double R_exact_c(const double* __stagesat_x) {
-      return R_c_impl(__stagesat_x, 1);
+      return R_c_impl(__stagesat_x, 1, NULL);
+    }
+
+    static void project_c(const double* x, double* next) {
+      R_c_impl(x, 0, next);
     }
 
     static PyObject* R(PyObject* self, PyObject *args){
@@ -314,6 +322,8 @@ class CodeTemplate:
       PyModule_AddObject(module, "anchors", Py_BuildValue("{%(anchor_format)s}"%(anchor_args)s));
       PyModule_AddObject(module, "R_c_capsule", PyCapsule_New((void*)R_c, "R_c", NULL));
       PyModule_AddObject(module, "R_exact_c_capsule", PyCapsule_New((void*)R_exact_c, "R_c", NULL));
+      PyModule_AddObject(module, "project_c_capsule", PyCapsule_New((void*)project_c, "project_c", NULL));
+      PyModule_AddObject(module, "defined", Py_BuildValue("(%(index_format)s)"%(index_args)s));
       return module;
     }
     """

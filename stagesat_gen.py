@@ -126,6 +126,23 @@ class CodeGenerator:
         }
         return symbolTable, code
 
+    def _ulp_definitions(self, expr):
+        """Reuse rounded ULP temporaries for unconditional FP equalities."""
+        positions = {name: i for i, name in enumerate(self.expr_generator.symbolTable)}
+        definitions = {}
+        clauses = expr.children() if z3.is_and(expr) else [expr]
+        for clause in clauses:
+            if not z3_util.is_eq(clause) or not z3.is_fp(clause.arg(0)):
+                continue
+            lhs, rhs = clause.children()
+            if not z3_util.is_variable(lhs):
+                lhs, rhs = rhs, lhs
+            if z3_util.is_variable(lhs):
+                index = positions[verification.rename_var(lhs.decl().name())]
+                if index not in definitions:
+                    definitions[index] = self.expr_generator.generate(rhs)
+        return definitions
+
     def generate_ulp(self, expr_z3):
         """Generate C code from Z3 expression."""
         # Reset state
@@ -133,6 +150,7 @@ class CodeGenerator:
         self.ulp_transform = LinearULPTransform()
         # Generate code
         main_expr = self.expr_generator.generate(expr_z3)
+        definitions = self._ulp_definitions(expr_z3)
         symbolTable = self.expr_generator.symbolTable
         if len(self.expr_generator.symbolTable) == 0:
             const_val = 1.0 if z3_util.is_false(expr_z3) else 0.0
@@ -211,6 +229,10 @@ class CodeGenerator:
                 return "-INFINITY" if v < 0 else "INFINITY"
             return repr(v)
         code = self.template.get_template_ulp() % {
+            "assignments": "\n        ".join(
+                f"__stagesat_next[{i}] = {value};" for i, value in definitions.items()),
+            "index_format": "i" * len(definitions),
+            "index_args": "".join(f", {i}" for i in definitions),
             "anchor_format": "id" * len(fixed),
             "anchor_args": "".join(f", {i}, {_c_double(value)}" for i, value in fixed),
             "ulp_projection": d_code,
