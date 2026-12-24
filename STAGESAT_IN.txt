@@ -1,1 +1,1 @@
-Benchmarks/griggio-benchmarks/large/sin2.c.175.smt2
+examples/sin2.c.5.smt2

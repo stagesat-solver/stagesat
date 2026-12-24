@@ -4,21 +4,29 @@ A floating-point constraint solver via staged optimization.
 
 ## Installation from Package Repositories (Beta)
 
-Install StageSAT from PyPI and test the installation using an SMT-LIB input file:
+StageSAT requires Python 3.11–3.13 and Clang.
 
 ```bash
-sudo apt install clang
+# Linux (Ubuntu/Debian)
+sudo apt install clang python3-dev
 
-python -m pip install stagesat==0.2.0
+# macOS
+xcode-select --install
+```
 
-# for verdict and time
+Install StageSAT from PyPI and test the installation:
+
+```bash
+python -m pip install stagesat==0.3.0
+
+# For verdict and time
 stagesat /path/to/input.smt2 --bench --time
 
-# only for verdict
+# Only for verdict
 stagesat /path/to/input.smt2 --bench
 ```
 
-## Dependencies
+## Build from source code (Dependencies)
 
 StageSAT requires Python 3.11 or later. The commands below install its dependencies in a Conda environment.
 Install the required dependencies:
@@ -43,10 +51,10 @@ Run `make cython` again after editing any `.pyx` or `.pxi` file in `src/optimiza
 
 **Run a benchmark**
 
-Consider the benchmark at `Benchmarks/griggio-benchmarks/small/sin2.c.5.smt2`. The first command below compiles the benchmark into a C shared object. The second command invokes an optimization backend to solve the benchmark and reports the satisfiability verdict and the solve time in seconds.
+Consider the benchmark at `examples/sin2.c.5.smt2`. The first command below compiles the benchmark into a C shared object. The second command invokes an optimization backend to solve the benchmark and reports the satisfiability verdict and the solve time in seconds.
 
 ```bash
-make IN=Benchmarks/griggio-benchmarks/small/sin2.c.5.smt2
+make IN=examples/sin2.c.5.smt2
 
 python stagesat.py --bench --time
 
@@ -59,22 +67,23 @@ To view debug information, run the following command instead:
 python stagesat.py
 ```
 
-**Run a benchmark suite**
-
-To run an entire benchmark suite (for example, `Benchmarks/griggio-benchmarks/large/`), use the following command:
-```bash
-python stagesat-test.py experiment/large.csv Benchmarks/griggio-benchmarks/large
-```
-
-Results will be stored in `experiment/large.csv`.
-
 ## Benchmarks
 
-`Benchmarks` folder contains all five suites used in StageSAT paper.
+The benchmark suites and reference results used in the StageSAT
+paper are maintained in a separate repository:
+[stagesat-benchmarks](https://github.com/stagesat-solver/stagesat-benchmarks).
 
-`Benchmarks/griggio-benchmarks` folder contains the MathSAT-small/middle/large benchmarks used in the paper.
+### Download the benchmark suites
 
-`Benchmarks/grater-benchmarks` folder contains the JFS/Grater benchmarks used in the paper.
+```bash
+git submodule update --init Benchmarks
+```
+
+Alternatively, clone StageSAT together with its benchmark repository:
+
+```bash
+git clone --recurse-submodules https://github.com/stagesat-solver/stagesat.git
+```
 
 ## Baselines
 
