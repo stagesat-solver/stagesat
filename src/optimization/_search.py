@@ -1,5 +1,6 @@
 """Search policy for single-threaded solving. The compiled problem supplies the objectives."""
 
+import itertools
 import random
 
 import numpy as np
@@ -83,24 +84,36 @@ def _sample_fp_bits(rng, n_uni, n_edge, width, is_f32):
     return np.vstack([uni, mixed]).view(np.float64)
 
 
+_SPECIAL_VALS = (-np.inf, np.inf, np.nan, 1.0, -1.0)
+
+
 def _probe_candidates(dim, f32, f64, anchors):
     """Build boundary, bit-uniform, and mixed boundary-exponent IEEE-754 probe points."""
     rng = np.random.default_rng(0)
     n_bank = len(_F32_BANK)
     n_mix = 256
+    free = [i for i in range(dim) if i not in anchors]
+    grid = None
+    if 1 <= len(free) <= 4:
+        vals = _SPECIAL_VALS if len(free) <= 3 else _SPECIAL_VALS[:4]
+        grid = np.array(list(itertools.product(vals, repeat=len(free))), dtype=np.float64)
+    n_grid = 0 if grid is None else len(grid)
     n_uni = max(256, min(1024, 50000 // max(1, dim)))
     n_edge = n_uni // 2
-    total = n_bank + n_mix + n_uni + n_edge
+    bit_start = n_bank + n_mix + n_grid
+    total = bit_start + n_uni + n_edge
     out = np.empty((total, dim), dtype=np.float64)
     for cols, bank, is_f32 in ((f32, _F32_BANK, True), (f64, _F64_BANK, False)):
         if len(cols) == 0:
             continue
         out[:n_bank, cols] = bank[:, None]
         out[n_bank:n_bank + n_mix, cols] = bank[rng.integers(0, n_bank, size=(n_mix, len(cols)))]
-        out[n_bank + n_mix:, cols] = _sample_fp_bits(rng, n_uni, n_edge, len(cols), is_f32)
+        out[bit_start:, cols] = _sample_fp_bits(rng, n_uni, n_edge, len(cols), is_f32)
+    if grid is not None:
+        out[n_bank + n_mix:bit_start, free] = grid
     for idx, val in anchors.items():
         out[:, idx] = val
-    return out, n_bank + n_mix
+    return out, bit_start
 
 
 def _starting_point(args, dim, restart):
@@ -116,11 +129,17 @@ def _starting_point(args, dim, restart):
     else:
         power = _DEFAULT_POWERS[restart % len(_DEFAULT_POWERS)]
         if restart >= len(_DEFAULT_POWERS):
+            if restart % 4 == 3:
+                return 1, np.random.uniform(-4.0, 4.0, dim)
             noise = 0.5 if random.random() < 0.2 else 0.1
 
     start = np.full(dim, base, dtype=np.float64)
     if noise:
         start += np.random.uniform(-noise, noise, dim)
+        if not args.use_large and restart % 4 == 1:
+            if power % 2 == 0:
+                power = 1
+            start *= np.random.choice((-1.0, 1.0), dim)
     return power, start
 
 
@@ -139,6 +158,7 @@ class Search:
         self.best_x = np.zeros(problem.dim)
         self.best_ulp = float('inf')
         self.reached_neighbors = False
+        self.special_sweeps = 0
 
     def run(self):
         cands, bit_start = _probe_candidates(
@@ -189,11 +209,37 @@ class Search:
             if stage and self.args.showResult:
                 print(f"{stage} improved best ULP to {ulp} (round 1 loss {square_loss})")
 
+    def _probe_special_coords(self, x, loss):
+        """Try replacing each single unanchored coordinate with NaN / +/-inf."""
+        free = [i for i in range(self.problem.dim) if i not in self.problem.anchors]
+        if not free or len(free) > 64:
+            return None, loss
+        cands = np.repeat(x[None, :], 3 * len(free), axis=0)
+        for k, idx in enumerate(free):
+            cands[3 * k, idx] = np.nan
+            cands[3 * k + 1, idx] = np.inf
+            cands[3 * k + 2, idx] = -np.inf
+        hit, _ = self.problem.probe(cands)
+        if hit is not None:
+            raise _ZeroFound(hit)
+        sq = self.problem.square_objective(1)
+        best_x, best_loss = None, loss
+        for row in cands:
+            val = sq(row)
+            if val < best_loss:
+                best_x, best_loss = row, val
+        return best_x, best_loss
+
     def _restart(self, power, start, progress):
         args = self.args
-        # Keep the larger round 1 steps for late restarts with poor ULP scores.
-        large_step = progress >= args.round2_activate and self.best_ulp > args.round2_threshold
+        # Enable large round-1 steps in late restarts regardless of spurious low-ULP basins.
+        large_step = progress >= args.round2_activate
         x, loss = self._continuous_search(start, power, large_step)
+        if loss >= self.gate and self.special_sweeps < 3:
+            self.special_sweeps += 1
+            x_sp, loss_sp = self._probe_special_coords(x, loss)
+            if x_sp is not None:
+                x, loss = x_sp, loss_sp
         ulp = self.problem.ulp(x)
         self._record(x, ulp)
 
@@ -202,7 +248,7 @@ class Search:
             return
 
         self.reached_neighbors = True
-        if self.problem.can_refine:
+        if self.problem.can_refine and np.all(np.isfinite(x)):
             x = self._refine_and_snap(x, ulp, power)
         self._hop_neighbors(x, loss)
 
@@ -211,7 +257,7 @@ class Search:
         args = self.args
         objective = self.problem.square_objective(power)
         result = op.minimize(objective, start, method=self.method)
-        if result.fun >= self.gate and args.niter > 0:
+        if (result.fun >= self.gate or (large_step and self.reached_neighbors)) and args.niter > 0:
             result = op.basinhopping(
                 objective, np.atleast_1d(result.x), niter=args.niter,
                 stepsize=1 if large_step else args.stepSize,

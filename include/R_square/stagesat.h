@@ -81,6 +81,10 @@ double DSMT_EQ_f32(float x, float y) {
 double DSMT_NE_f32(float x, float y) {
   return smt_eq_f32(x, y) ? 1.0 : 0.0;
 }
+double DNLE_f32(float x, float y) { return !(x <= y) ? 0.0 : ulp_f32(x, y) + 1.0; }
+double DNLT_f32(float x, float y) { return !(x < y) ? 0.0 : ulp_f32(x, y); }
+double DNGE_f32(float x, float y) { return DNLE_f32(y, x); }
+double DNGT_f32(float x, float y) { return DNLT_f32(y, x); }
 
 double DLE(double x,double y){
     return x <= y ? 0.0 : ulp(x,y);
@@ -108,6 +112,10 @@ double DSMT_EQ(double x, double y) {
 double DSMT_NE(double x, double y) {
   return smt_eq(x, y) ? 1.0 : 0.0;
 }
+double DNLE(double x, double y) { return !(x <= y) ? 0.0 : ulp(x, y) + 1.0; }
+double DNLT(double x, double y) { return !(x < y) ? 0.0 : ulp(x, y); }
+double DNGE(double x, double y) { return DNLE(y, x); }
+double DNGT(double x, double y) { return DNLT(y, x); }
 
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 double MAX(double a, double b) {

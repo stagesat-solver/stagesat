@@ -653,10 +653,10 @@ class ExpressionGenerator:
             op1 = self._gen_relax_recursive(inner.arg(0))
             op2 = self._gen_relax_recursive(inner.arg(1))
             comparison_map = {
-                'is_ge': 'r_DLT',
-                'is_gt': 'r_DLE',
-                'is_le': 'r_DGT',
-                'is_lt': 'r_DGE',
+                'is_ge': 'r_DNGE',
+                'is_gt': 'r_DNGT',
+                'is_le': 'r_DNLE',
+                'is_lt': 'r_DNLT',
                 'is_eq': 'r_DNE',
                 'is_distinct': 'r_DEQ',
             }
@@ -740,10 +740,10 @@ class ExpressionGenerator:
         is_linear = lhs_linear and rhs_linear
         expr_id = expr_z3.get_id()
         comparison_map = {
-            'is_ge': ('DLT', 'CONSTRAINT_NOT_GE'),
-            'is_gt': ('DLE', 'CONSTRAINT_NOT_GT'),
-            'is_le': ('DGT', 'CONSTRAINT_NOT_LE'),
-            'is_lt': ('DGE', 'CONSTRAINT_NOT_LT'),
+            'is_ge': ('DNGE', 'CONSTRAINT_NOT_GE'),
+            'is_gt': ('DNGT', 'CONSTRAINT_NOT_GT'),
+            'is_le': ('DNLE', 'CONSTRAINT_NOT_LE'),
+            'is_lt': ('DNLT', 'CONSTRAINT_NOT_LT'),
             'is_smt_eq': ('DSMT_NE', 'CONSTRAINT_NOT_SMT_EQ'),
             'is_fp_eq': ('DNE', 'CONSTRAINT_NOT_EQ'),
             'is_distinct': ('DSMT_EQ', 'CONSTRAINT_NOT_DISTINCT')

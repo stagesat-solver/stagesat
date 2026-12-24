@@ -90,6 +90,10 @@ class CodeTemplate:
     static inline double r_DLT(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : (x < y ? 0.0 : (x - y) + 1.0); }
     static inline double r_DGE(double x, double y) { return r_DLE(y, x); }
     static inline double r_DGT(double x, double y) { return r_DLT(y, x); }
+    static inline double r_DNLE(double x, double y) { return !(x <= y) ? 0.0 : ((!isfinite(x) || !isfinite(y)) ? 1e30 : (y - x) + 1.0); }
+    static inline double r_DNLT(double x, double y) { return !(x < y) ? 0.0 : ((!isfinite(x) || !isfinite(y)) ? 1e30 : (y - x)); }
+    static inline double r_DNGE(double x, double y) { return r_DNLE(y, x); }
+    static inline double r_DNGT(double x, double y) { return r_DNLT(y, x); }
     static inline double r_DNE(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : ((x == y) ? 1.0 : 0.0); }
     static inline double r_BAND(double x, double y) { return hypot(x, y); }
     static inline double r_BOR(double x, double y) { return x * y; }
