@@ -370,6 +370,22 @@ class VerifyGenerator():
                 result.append(f"double {var} = sqrt({op1});")
             return var
 
+        if sort_z3 in z3_util.FP_MATH_OPS:
+            fn, has_rm = z3_util.FP_MATH_OPS[sort_z3]
+            args = [self._gen(expr_z3.arg(i), symbolTable, cache, result) for i in range(1 if has_rm else 0, expr_z3.num_args())]
+            if has_rm:
+                if sort_z3 == z3.Z3_OP_FPA_ROUND_TO_INTEGRAL and expr_z3.arg(0).decl().kind() == z3.Z3_OP_FPA_RM_NEAREST_TIES_TO_AWAY:
+                    fn = "round"
+                else:
+                    self._emit_rm(expr_z3.arg(0), result)
+            var = verification.var_name(expr_z3)
+            if expr_type == 'float':
+                c_args = ", ".join(f"(float)({a})" for a in args)
+                result.append(f"float {var} = {fn}f({c_args});")
+            else:
+                result.append(f"double {var} = {fn}({', '.join(args)});")
+            return var
+
         if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
             assert expr_z3.num_args() == 1
             op1 = self._gen(expr_z3.arg(0), symbolTable, cache, result)

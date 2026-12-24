@@ -94,3 +94,11 @@ UNARY_FP_PRED_MAP = {
     z3.Z3_OP_FPA_IS_POSITIVE:  ("DIS_POS",       "DNIS_POS"),
     z3.Z3_OP_FPA_IS_NEGATIVE:  ("DIS_NEG",       "DNIS_NEG"),
 }
+
+FP_MATH_OPS = {
+    z3.Z3_OP_FPA_MIN:               ("fmin",      False),
+    z3.Z3_OP_FPA_MAX:               ("fmax",      False),
+    z3.Z3_OP_FPA_REM:               ("remainder", False),
+    z3.Z3_OP_FPA_FMA:               ("fma",       True),
+    z3.Z3_OP_FPA_ROUND_TO_INTEGRAL: ("nearbyint", True),
+}

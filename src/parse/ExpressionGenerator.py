@@ -286,6 +286,8 @@ class ExpressionGenerator:
         }
         if sort_z3 in handlers:
             return handlers[sort_z3](expr_z3)
+        if sort_z3 in z3_util.FP_MATH_OPS:
+            return self.handle_fp_math(expr_z3)
         if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
             return self.handle_unary_pred(expr_z3)
         if z3_util.is_eq(expr_z3):
@@ -576,6 +578,16 @@ class ExpressionGenerator:
             self._emit_rm(expr_z3.arg(0), relax=True)
             self.relax_result.append(f"double {var} = sqrt({op1});")
             return var
+        if sort_z3 in z3_util.FP_MATH_OPS:
+            fn, has_rm = z3_util.FP_MATH_OPS[sort_z3]
+            args = [self._gen_relax_recursive(expr_z3.arg(i)) for i in range(1 if has_rm else 0, expr_z3.num_args())]
+            if has_rm:
+                if sort_z3 == z3.Z3_OP_FPA_ROUND_TO_INTEGRAL and expr_z3.arg(0).decl().kind() == z3.Z3_OP_FPA_RM_NEAREST_TIES_TO_AWAY:
+                    fn = "round"
+                else:
+                    self._emit_rm(expr_z3.arg(0), relax=True)
+            self.relax_result.append(f"double {var} = {fn}({', '.join(args)});")
+            return var
         if sort_z3 in z3_util.UNARY_FP_PRED_MAP:
             op1 = self._gen_relax_recursive(expr_z3.arg(0))
             base_func = z3_util.UNARY_FP_PRED_MAP[sort_z3][0]
@@ -776,6 +788,24 @@ class ExpressionGenerator:
             self.result.append(f"float {var} = sqrtf((float)({op1}));")
         else:
             self.result.append(f"double {var} = sqrt({op1});")
+        return var
+
+    def handle_fp_math(self, expr_z3):
+        """Handle C99 FP math operations (min, max, rem, fma, roundToIntegral)."""
+        kind = expr_z3.decl().kind()
+        fn, has_rm = z3_util.FP_MATH_OPS[kind]
+        args = [self._gen_recursive(expr_z3.arg(i)) for i in range(1 if has_rm else 0, expr_z3.num_args())]
+        if has_rm:
+            if kind == z3.Z3_OP_FPA_ROUND_TO_INTEGRAL and expr_z3.arg(0).decl().kind() == z3.Z3_OP_FPA_RM_NEAREST_TIES_TO_AWAY:
+                fn = "round"
+            else:
+                self._emit_rm(expr_z3.arg(0))
+        var = verification.var_name(expr_z3)
+        if expr_z3.sort() == z3.FPSort(8, 24):
+            c_args = ", ".join(f"(float)({a})" for a in args)
+            self.result.append(f"float {var} = {fn}f({c_args});")
+        else:
+            self.result.append(f"double {var} = {fn}({', '.join(args)});")
         return var
 
     def handle_unary_pred(self, expr_z3, inner=None):
