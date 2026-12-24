@@ -141,7 +141,7 @@ double MAX(double a, double b) {
 }
 double  BAND(double x, double y) {return x + y;}
 //double  BAND(double x,double y){return MAX(x,y);}
-double  BOR(double x, double y) {return x * y;}
+double  BOR(double x, double y) {return (x == 0.0 || y == 0.0) ? 0.0 : x * y;}
 
 //#endif
 float TR32(double x){
@@ -149,11 +149,11 @@ float TR32(double x){
 }
 
 #define _STAGESAT_UNARY_PRED(SUF, T, ULPFN, ABSFN, MAXV) \
-static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : 1.0; } \
+static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : (isfinite(x) ? 1.0 : 1e15); } \
 static inline double DNIS_NORMAL##SUF(T x)   { return fpclassify(x) == FP_NORMAL ? 1.0 : 0.0; } \
-static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : 1.0; } \
+static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : (isfinite(x) ? 1.0 : 1e15); } \
 static inline double DNIS_SUBNORMAL##SUF(T x){ return fpclassify(x) == FP_SUBNORMAL ? 1.0 : 0.0; } \
-static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : (isfinite(x) ? ULPFN(x, (T)0.0) : 1.0); } \
+static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : (isfinite(x) ? ULPFN(x, (T)0.0) : 1e15); } \
 static inline double DNIS_ZERO##SUF(T x)     { return fpclassify(x) == FP_ZERO ? 1.0 : 0.0; } \
 static inline double DIS_INF##SUF(T x)       { return isinf(x) ? 0.0 : (isnan(x) ? 1.0 : ULPFN(ABSFN(x), (MAXV)) + 1.0); } \
 static inline double DNIS_INF##SUF(T x)      { return isinf(x) ? 1.0 : 0.0; } \

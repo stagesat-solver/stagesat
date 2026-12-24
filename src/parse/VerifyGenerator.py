@@ -12,6 +12,7 @@ DEBUG=False
 class VerifyGenerator():
     def __init__(self):
         self._current_rm = "FE_TONEAREST"
+        self._pinned = []
 
     def _emit_rm(self, rm_arg, result):
         c_rm = z3_util.get_rounding_mode_c_constant(rm_arg)
@@ -284,6 +285,7 @@ class VerifyGenerator():
             # De Morgan: not(a or b) = and(not a, not b)
             if z3.is_or(inner):
                 new_expr = z3.And(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                self._pinned.append(new_expr)
                 result_var = self._gen(new_expr, symbolTable, cache, result)
                 toAppend = "double %s = %s;" % (verification.var_name(expr_z3), result_var)
                 result.append(toAppend)
@@ -291,6 +293,7 @@ class VerifyGenerator():
             # De Morgan: not(a and b) = or(not a, not b)
             if z3.is_and(inner):
                 new_expr = z3.Or(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                self._pinned.append(new_expr)
                 result_var = self._gen(new_expr, symbolTable, cache, result)
                 toAppend = "double %s = %s;" % (verification.var_name(expr_z3), result_var)
                 result.append(toAppend)
@@ -300,6 +303,12 @@ class VerifyGenerator():
                 result_var = self._gen(inner.arg(0), symbolTable, cache, result)
                 toAppend = "double %s = %s;" % (verification.var_name(expr_z3), result_var)
                 result.append(toAppend)
+                return verification.var_name(expr_z3)
+            if z3_util.is_ite(inner):
+                new_expr = z3.If(inner.arg(0), z3.Not(inner.arg(1)), z3.Not(inner.arg(2)))
+                self._pinned.append(new_expr)
+                result_var = self._gen(new_expr, symbolTable, cache, result)
+                result.append(f"double {verification.var_name(expr_z3)} = {result_var};")
                 return verification.var_name(expr_z3)
             if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
                 op1 = self._gen(inner.arg(0), symbolTable, cache, result)
@@ -396,6 +405,22 @@ class VerifyGenerator():
             result.append(f"double {var} = {func}({op1});")
             return var
 
+        if z3_util.is_ite(expr_z3):
+            c, t, e = expr_z3.arg(0), expr_z3.arg(1), expr_z3.arg(2)
+            var = verification.var_name(expr_z3)
+            if z3.is_bool(expr_z3):
+                new_expr = z3.Or(z3.And(c, t), z3.And(z3.Not(c), e))
+                self._pinned.append(new_expr)
+                res = self._gen(new_expr, symbolTable, cache, result)
+                result.append(f"double {var} = {res};")
+                return var
+            cond = self._gen(c, symbolTable, cache, result)
+            t_val = self._gen(t, symbolTable, cache, result)
+            e_val = self._gen(e, symbolTable, cache, result)
+            c_type = 'float' if expr_type == 'float' else 'double'
+            result.append(f"{c_type} {var} = ({cond} == 0.0) ? ({c_type})({t_val}) : ({c_type})({e_val});")
+            return var
+
         raise NotImplementedError(
             "Not implemented case 002 for expr_z3  =  %s, kind(%s)" % (expr_z3, expr_z3.decl().kind()))
 
@@ -404,6 +429,7 @@ class VerifyGenerator():
         cache = set()
         result = []
         self._current_rm = "FE_TONEAREST"
+        self._pinned = []
         self._gen(expr_z3, symbolTable, cache, result)
         if len(symbolTable)==0:
             const_val = 1.0 if z3_util.is_false(expr_z3) else 0.0

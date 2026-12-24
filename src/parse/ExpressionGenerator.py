@@ -30,6 +30,7 @@ class ExpressionGenerator:
         self.residual_vars_set = set()
         self.relax_inside_or = False
         self._relax_current_rm = "FE_TONEAREST"
+        self._pinned = []
 
     def reset(self):
         """Reset the generator state."""
@@ -49,6 +50,7 @@ class ExpressionGenerator:
         self.residual_vars_set = set()
         self.relax_inside_or = False
         self._relax_current_rm = "FE_TONEAREST"
+        self._pinned = []
 
     @staticmethod
     def _has_uninterpreted_rm(expr_z3) -> bool:
@@ -306,6 +308,8 @@ class ExpressionGenerator:
             return self.handle_negation(expr_z3)
         if z3.is_or(expr_z3):
             return self.handle_or(expr_z3)
+        if z3_util.is_ite(expr_z3):
+            return self.handle_ite(expr_z3)
         raise NotImplementedError(
             f"Not implemented case for expr_z3 = {expr_z3}, kind({expr_z3.decl().kind()})")
 
@@ -625,16 +629,34 @@ class ExpressionGenerator:
             self.relax_inside_or = old_inside_or
             self._record_residual(var)
             return var
+        if z3_util.is_ite(expr_z3):
+            c, t, e = expr_z3.arg(0), expr_z3.arg(1), expr_z3.arg(2)
+            if z3.is_bool(expr_z3):
+                new_expr = z3.Or(z3.And(c, t), z3.And(z3.Not(c), e))
+                self._pinned.append(new_expr)
+                res = self._gen_relax_recursive(new_expr)
+                self.relax_result.append(f"double {var} = {res};")
+                return var
+            old_inside_or = self.relax_inside_or
+            self.relax_inside_or = True
+            cond = self._gen_relax_recursive(c)
+            t_val = self._gen_relax_recursive(t)
+            e_val = self._gen_relax_recursive(e)
+            self.relax_inside_or = old_inside_or
+            self.relax_result.append(f"double {var} = ({cond} == 0.0) ? (double)({t_val}) : (double)({e_val});")
+            return var
         if z3.is_not(expr_z3):
             inner = expr_z3.arg(0)
             if z3.is_or(inner):
                 new_expr = z3.And(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                self._pinned.append(new_expr)
                 result_var = self._gen_relax_recursive(new_expr)
                 if self.relax_inside_or:
                     self.relax_result.append(f"double {var} = {result_var};")
                 return var
             if z3.is_and(inner):
                 new_expr = z3.Or(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+                self._pinned.append(new_expr)
                 result_var = self._gen_relax_recursive(new_expr)
                 if self.relax_inside_or:
                     self.relax_result.append(f"double {var} = {result_var};")
@@ -643,6 +665,12 @@ class ExpressionGenerator:
                 result_var = self._gen_relax_recursive(inner.arg(0))
                 if self.relax_inside_or:
                     self.relax_result.append(f"double {var} = {result_var};")
+                return var
+            if z3_util.is_ite(inner):
+                new_expr = z3.If(inner.arg(0), z3.Not(inner.arg(1)), z3.Not(inner.arg(2)))
+                self._pinned.append(new_expr)
+                result_var = self._gen_relax_recursive(new_expr)
+                self.relax_result.append(f"double {var} = {result_var};")
                 return var
             if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
                 op1 = self._gen_relax_recursive(inner.arg(0))
@@ -710,6 +738,7 @@ class ExpressionGenerator:
         # De Morgan: not(a or b) = and(not a, not b)
         if z3.is_or(inner):
             new_expr = z3.And(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+            self._pinned.append(new_expr)
             result_var = self._gen_recursive(new_expr)
             toAppend = f"double {verification.var_name(expr_z3)} = {result_var};"
             self.result.append(toAppend)
@@ -717,6 +746,7 @@ class ExpressionGenerator:
         # De Morgan: not(a and b) = or(not a, not b)
         if z3.is_and(inner):
             new_expr = z3.Or(*[z3.Not(inner.arg(i)) for i in range(inner.num_args())])
+            self._pinned.append(new_expr)
             result_var = self._gen_recursive(new_expr)
             toAppend = f"double {verification.var_name(expr_z3)} = {result_var};"
             self.result.append(toAppend)
@@ -726,6 +756,12 @@ class ExpressionGenerator:
             result_var = self._gen_recursive(inner.arg(0))
             toAppend = f"double {verification.var_name(expr_z3)} = {result_var};"
             self.result.append(toAppend)
+            return verification.var_name(expr_z3)
+        if z3_util.is_ite(inner):
+            new_expr = z3.If(inner.arg(0), z3.Not(inner.arg(1)), z3.Not(inner.arg(2)))
+            self._pinned.append(new_expr)
+            result_var = self._gen_recursive(new_expr)
+            self.result.append(f"double {verification.var_name(expr_z3)} = {result_var};")
             return verification.var_name(expr_z3)
         if inner.decl().kind() in z3_util.UNARY_FP_PRED_MAP:
             return self.handle_unary_pred(expr_z3, inner=inner)
@@ -827,4 +863,24 @@ class ExpressionGenerator:
         self.result.append(f"double {var} = {func}({op1});")
         if not self.inside_or:
             self.other_constraints.append((expr_z3.get_id(), var))
+        return var
+
+    def handle_ite(self, expr_z3):
+        """Handle if-then-else (Z3_OP_ITE) for Bool and FP sorts."""
+        c, t, e = expr_z3.arg(0), expr_z3.arg(1), expr_z3.arg(2)
+        var = verification.var_name(expr_z3)
+        if z3.is_bool(expr_z3):
+            new_expr = z3.Or(z3.And(c, t), z3.And(z3.Not(c), e))
+            self._pinned.append(new_expr)
+            res = self._gen_recursive(new_expr)
+            self.result.append(f"double {var} = {res};")
+            return var
+        old_inside_or = self.inside_or
+        self.inside_or = True
+        cond = self._gen_recursive(c)
+        t_val = self._gen_recursive(t)
+        e_val = self._gen_recursive(e)
+        self.inside_or = old_inside_or
+        c_type = 'float' if expr_z3.sort() == z3.FPSort(8, 24) else 'double'
+        self.result.append(f"{c_type} {var} = ({cond} == 0.0) ? ({c_type})({t_val}) : ({c_type})({e_val});")
         return var

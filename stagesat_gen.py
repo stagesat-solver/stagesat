@@ -283,6 +283,7 @@ if __name__ == "__main__":
         expr_z3_lis = z3.parse_smt2_string(smt_text)
         raw_expr_z3 = z3.And(expr_z3_lis)
         expr_z3 = z3.simplify(raw_expr_z3, arith_lhs=False, hoist_cmul=False)
+        expr_z3 = z3_util.normalize_fp_predicates(expr_z3)
     except z3.Z3Exception as e:
         print(e)
         sys.stderr.write("[stagesat] The Z3 front-end crashes.\n")

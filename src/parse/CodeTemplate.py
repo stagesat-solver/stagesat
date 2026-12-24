@@ -96,7 +96,7 @@ class CodeTemplate:
     static inline double r_DNGT(double x, double y) { return r_DNLT(y, x); }
     static inline double r_DNE(double x, double y) { return (!isfinite(x) || !isfinite(y)) ? 1e30 : ((x == y) ? 1.0 : 0.0); }
     static inline double r_BAND(double x, double y) { return hypot(x, y); }
-    static inline double r_BOR(double x, double y) { return x * y; }
+    static inline double r_BOR(double x, double y) { return (x == 0.0 || y == 0.0) ? 0.0 : x * y; }
     static inline double r_DIS_NORMAL(double x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : 1.0; }
     static inline double r_DNIS_NORMAL(double x)   { return fpclassify(x) == FP_NORMAL ? 1.0 : 0.0; }
     static inline double r_DIS_SUBNORMAL(double x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : 1.0; }

@@ -73,14 +73,18 @@ def _sample_fp_bits(rng, n_uni, n_edge, width, is_f32):
         sgn = rng.integers(0, 2, size=(n_edge, width), dtype=np.uint32) << 31
         exp = rng.choice(np.array([0, 1, 2, 253, 254], dtype=np.uint32), size=(n_edge, width)) << 23
         man = rng.integers(0, 1 << 23, size=(n_edge, width), dtype=np.uint32)
-        mixed = np.where(rng.random((n_edge, width)) < 0.5, sgn | exp | man, u2)
+        edge = sgn | exp | man
+        half = n_edge // 2
+        mixed = np.vstack([edge[:half], np.where(rng.random((n_edge - half, width)) < 0.5, edge[half:], u2[half:])])
         return np.vstack([uni, mixed]).view(np.float32).astype(np.float64)
     uni = rng.integers(0, 0xffffffffffffffff, size=(n_uni, width), endpoint=True, dtype=np.uint64)
     u2 = rng.integers(0, 0xffffffffffffffff, size=(n_edge, width), endpoint=True, dtype=np.uint64)
     sgn = rng.integers(0, 2, size=(n_edge, width), dtype=np.uint64) << np.uint64(63)
     exp = rng.choice(np.array([0, 1, 2, 2045, 2046], dtype=np.uint64), size=(n_edge, width)) << np.uint64(52)
     man = rng.integers(0, 1 << 52, size=(n_edge, width), dtype=np.uint64)
-    mixed = np.where(rng.random((n_edge, width)) < 0.5, sgn | exp | man, u2)
+    edge = sgn | exp | man
+    half = n_edge // 2
+    mixed = np.vstack([edge[:half], np.where(rng.random((n_edge - half, width)) < 0.5, edge[half:], u2[half:])])
     return np.vstack([uni, mixed]).view(np.float64)
 
 
@@ -172,8 +176,10 @@ class Search:
                 finite_mask = np.isfinite(bit_scores) & np.all(np.isfinite(bit_cands), axis=1)
                 f_idx = np.flatnonzero(finite_mask)
                 if len(f_idx):
-                    top = f_idx[np.argsort(bit_scores[f_idx])[:6]]
-                    for idx in top:
+                    order = f_idx[np.argsort(bit_scores[f_idx])]
+                    abs_c = np.abs(bit_cands[order])
+                    bal = order[abs_c.min(axis=1) > 0.1 * abs_c.max(axis=1)]
+                    for idx in dict.fromkeys([*order[:4], *bal[:4]]):
                         self._local_neighbors(bit_cands[idx], budget=40)
             for restart in range(self.args.nStartOver):
                 np.random.seed()

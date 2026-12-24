@@ -36,7 +36,8 @@ if (!isfinite(x) || !isfinite(y)) return INFINITY;
 
 double ulp_f32(float x, float y) {
   if (!isfinite(x) || !isfinite(y)) return INFINITY;
-  return (double) (x-y)*(x-y);
+  double d = (double)x - (double)y;
+  return d * d;
 }
 
 double DLE_f32(float x, float y) {
@@ -124,7 +125,7 @@ double MAX(double a, double b) {
 }
 double  BAND(double x, double y){return x + y;}
 //double  BAND(double x, double y){return MAX(x, y);}
-double  BOR(double x, double y){return x * y;}
+double  BOR(double x, double y){return (x == 0.0 || y == 0.0) ? 0.0 : x * y;}
 
 //#endif
 float TR32(double x){
@@ -132,13 +133,13 @@ float TR32(double x){
 }
 
 #define _STAGESAT_UNARY_PRED(SUF, T, LOGMAX, TINY) \
-static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : 1.0; } \
+static inline double DIS_NORMAL##SUF(T x)    { return fpclassify(x) == FP_NORMAL ? 0.0 : (isfinite(x) ? 1.0 : 1e4); } \
 static inline double DNIS_NORMAL##SUF(T x)   { return fpclassify(x) == FP_NORMAL ? 1.0 : 0.0; } \
-static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : 1.0; } \
+static inline double DIS_SUBNORMAL##SUF(T x) { return fpclassify(x) == FP_SUBNORMAL ? 0.0 : (isfinite(x) ? 1.0 : 1e4); } \
 static inline double DNIS_SUBNORMAL##SUF(T x){ return fpclassify(x) == FP_SUBNORMAL ? 1.0 : 0.0; } \
-static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) : 1.0); } \
+static inline double DIS_ZERO##SUF(T x)      { return fpclassify(x) == FP_ZERO ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) : 1e4); } \
 static inline double DNIS_ZERO##SUF(T x)     { return fpclassify(x) == FP_ZERO ? 1.0 : 0.0; } \
-static inline double DIS_INF##SUF(T x)       { return isinf(x) ? 0.0 : (isnan(x) ? 1.0 : fmax((LOGMAX) - log2(fmax(fabs((double)x), (TINY))), 1.0)); } \
+static inline double DIS_INF##SUF(T x)       { return isinf(x) ? 0.0 : (isnan(x) ? 1.0 : fmax((LOGMAX) - log2(fmax(fabs((double)x), (TINY))), 1e-9)); } \
 static inline double DNIS_INF##SUF(T x)      { return isinf(x) ? 1.0 : 0.0; } \
 static inline double DIS_NAN##SUF(T x)       { return isnan(x) ? 0.0 : 1.0; } \
 static inline double DNIS_NAN##SUF(T x)      { return isnan(x) ? 1.0 : 0.0; } \
@@ -146,7 +147,7 @@ static inline double DIS_POS##SUF(T x)       { return (!isnan(x) && !signbit(x))
 static inline double DNIS_POS##SUF(T x)      { return (!isnan(x) && !signbit(x)) ? (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0) : 0.0; } \
 static inline double DIS_NEG##SUF(T x)       { return (!isnan(x) && signbit(x)) ? 0.0 : (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0); } \
 static inline double DNIS_NEG##SUF(T x)      { return (!isnan(x) && signbit(x)) ? (isfinite(x) ? fmin(fabs((double)x), 1e50) + 1.0 : 1.0) : 0.0; }
-_STAGESAT_UNARY_PRED(, double, 1025.0, 1e-323)
-_STAGESAT_UNARY_PRED(_f32, float, 129.0, 1e-45)
+_STAGESAT_UNARY_PRED(, double, 1024.0, 1e-323)
+_STAGESAT_UNARY_PRED(_f32, float, 128.0, 1e-45)
 #endif
 
