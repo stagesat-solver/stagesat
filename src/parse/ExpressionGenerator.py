@@ -18,7 +18,7 @@ class ExpressionGenerator:
         self.linear_eq_constraints = []  # List of (id, lhs_expr, rhs_expr, c_var_name)
         self.linear_neq_constraints = []
         self.other_constraints = []  # List of (id, c_var_name)
-        self.direct_anchors = {}  # var_name -> -0.0 for direct top-level (= var -0.0)
+        self.direct_anchors = {}  # var_name -> special FP anchor (-0.0, +/-inf, NaN)
         self.inside_or = False
         # Linearity analysis
         self.linearity_info = {}  # Maps expr_id -> (is_linear, expr_str)
@@ -433,9 +433,16 @@ class ExpressionGenerator:
             else:
                 self.other_constraints.append((expr_id, verification.var_name(expr_z3)))
                 for v_expr, c_expr in ((lhs_expr, rhs_expr), (rhs_expr, lhs_expr)):
-                    if (z3_util.is_variable(v_expr) and isinstance(c_expr, z3.FPNumRef)
-                            and c_expr.isZero() and bool(c_expr.sign())):
-                        self.direct_anchors[verification.rename_var(v_expr.decl().name())] = -0.0
+                    if z3_util.is_variable(v_expr) and isinstance(c_expr, z3.FPNumRef):
+                        val = None
+                        if c_expr.isZero() and bool(c_expr.sign()):
+                            val = -0.0
+                        elif c_expr.isInf():
+                            val = float("-inf") if c_expr.decl().kind() == z3.Z3_OP_FPA_MINUS_INF else float("inf")
+                        elif c_expr.isNaN() and z3_util.is_smt_eq(expr_z3):
+                            val = float("nan")
+                        if val is not None:
+                            self.direct_anchors[verification.rename_var(v_expr.decl().name())] = val
                 comment = f" // {'LINEAR' if is_linear else 'NON-LINEAR'}"
         base_eq = "DSMT_EQ" if z3_util.is_smt_eq(expr_z3) else "DEQ"
         func_name = self.get_comparison_function(base_eq, lhs_type, rhs_type)

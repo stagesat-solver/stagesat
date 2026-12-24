@@ -4,6 +4,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
 
+import math
 import z3
 import re
 import argparse
@@ -203,9 +204,15 @@ class CodeGenerator:
         x_expr = "final_objective" if linear_eq_constraints else exact_expr
         anchors = {**self.expr_generator.direct_anchors, **self.ulp_transform.anchors}
         fixed = [(i, anchors[v]) for i, v in enumerate(symbolTable) if v in anchors]
+        def _c_double(v):
+            if math.isnan(v):
+                return "NAN"
+            if math.isinf(v):
+                return "-INFINITY" if v < 0 else "INFINITY"
+            return repr(v)
         code = self.template.get_template_ulp() % {
             "anchor_format": "id" * len(fixed),
-            "anchor_args": "".join(f", {i}, {value}" for i, value in fixed),
+            "anchor_args": "".join(f", {i}, {_c_double(value)}" for i, value in fixed),
             "ulp_projection": d_code,
             "ulp_f32_projection": f_code,
             "array_loads": "\n      ".join(array_loads),
